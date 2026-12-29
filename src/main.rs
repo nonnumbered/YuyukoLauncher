@@ -9,6 +9,7 @@ mod theme;
 fn main() -> eframe::Result<()> {
     let icon = theme::build_window_icon();
     let options = eframe::NativeOptions {
+        multisampling: 4,
         viewport: egui::ViewportBuilder::default()
             .with_title("Yuyuko Launcher")
             .with_decorations(false)

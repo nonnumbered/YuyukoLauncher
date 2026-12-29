@@ -4,8 +4,9 @@ use crate::model::{
     LauncherConfig, SortMode, ThemeVariant, ViewMode,
 };
 use crate::theme::{
-    apply_egui_style, draw_pill, paint_backdrop, paint_game_banner_art, paint_rounded_gradient,
-    paint_sakura_blossom, paint_window_control_icon, paint_yuyuko_crest, Palette, SakuraField,
+    apply_egui_style, draw_pill, paint_backdrop, paint_game_banner_art, paint_play_triangle,
+    paint_star_icon, paint_ui_icon, paint_window_control_icon, paint_yuyuko_crest, semibold_font,
+    Palette, SakuraField,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect,
@@ -271,41 +272,37 @@ impl YuyukoLauncherApp {
 
     fn render_custom_titlebar(&mut self, ctx: &egui::Context, p: &Palette) {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let bar_h = 36.0;
+        let bar_h = 46.0;
+
+        let total = self.config.games.len();
+        let ready = self.config.games.iter().filter(|g| g.is_configured()).count();
+        let running_count = self.running.len();
+
+        let mut action_scan = false;
+        let mut action_add = false;
+        let mut action_theme = false;
+        let mut action_settings = false;
 
         egui::TopBottomPanel::top("custom_titlebar")
             .exact_height(bar_h)
+            .show_separator_line(false)
             .frame(Frame::NONE)
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
 
-                // Soft frosted sky-to-sakura gradient bar
-                let (c_tl, c_tr, c_bl, c_br) = if p.is_dark {
-                    (
-                        Color32::from_rgba_unmultiplied(32, 42, 78, 248),
-                        Color32::from_rgba_unmultiplied(68, 44, 82, 248),
-                        Color32::from_rgba_unmultiplied(38, 46, 86, 238),
-                        Color32::from_rgba_unmultiplied(78, 48, 86, 238),
-                    )
-                } else {
-                    (
-                        Color32::from_rgba_unmultiplied(198, 232, 253, 246),
-                        Color32::from_rgba_unmultiplied(252, 214, 235, 246),
-                        Color32::from_rgba_unmultiplied(222, 240, 254, 238),
-                        Color32::from_rgba_unmultiplied(253, 224, 240, 238),
-                    )
-                };
-                paint_rounded_gradient(ui.painter(), rect, 0.0, 0.0, 0.0, 0.0, c_tl, c_tr, c_bl, c_br);
-                ui.painter().line_segment(
-                    [Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)],
-                    Stroke::new(1.0, Color32::WHITE.gamma_multiply(if p.is_dark { 0.16 } else { 0.72 })),
-                );
+                let btn_w = 38.0;
+                let win_controls_w = btn_w * 3.0 + 14.0;
+                let tile_w = 196.0;
+                let tile_right = rect.right() - win_controls_w - 8.0;
+                let tile_left = (tile_right - tile_w).max(rect.left() + 260.0);
 
-                let btn_w = 42.0;
-                let controls_w = btn_w * 3.0 + 10.0;
+                // Seamless drag region across all open space in the top bar
                 let drag_rect = Rect::from_min_max(
-                    Pos2::new(rect.left() + if is_maximized { 0.0 } else { 6.0 }, rect.top() + if is_maximized { 0.0 } else { 6.0 }),
-                    Pos2::new(rect.right() - controls_w, rect.bottom()),
+                    Pos2::new(
+                        rect.left() + if is_maximized { 0.0 } else { 6.0 },
+                        rect.top() + if is_maximized { 0.0 } else { 6.0 },
+                    ),
+                    Pos2::new(tile_left - 8.0, rect.bottom()),
                 );
 
                 let drag_resp = ui.interact(drag_rect, egui::Id::new("titlebar_drag"), Sense::click_and_drag());
@@ -316,47 +313,163 @@ impl YuyukoLauncherApp {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
                 }
 
-                // Left mini crest + title
-                let crest_center = Pos2::new(rect.left() + 20.0, rect.center().y);
-                paint_yuyuko_crest(ui.painter(), crest_center, 9.5, self.elapsed, p);
+                // Left crest + minimal title + subtle ready count (aligned with content margin)
+                let cy = (rect.center().y + 1.0).round();
+                let crest_center = Pos2::new(rect.left() + 28.0, cy);
+                paint_yuyuko_crest(ui.painter(), crest_center, 11.5, self.elapsed, p);
                 ui.painter().text(
-                    Pos2::new(rect.left() + 36.0, rect.center().y),
+                    Pos2::new(rect.left() + 48.0, cy),
                     Align2::LEFT_CENTER,
-                    "Yuyuko Launcher",
-                    FontId::proportional(13.0),
+                    "Yuyuko",
+                    semibold_font(15.0),
                     p.text_primary,
                 );
                 ui.painter().text(
-                    Pos2::new(rect.left() + 144.0, rect.center().y),
+                    Pos2::new(rect.left() + 108.0, cy),
                     Align2::LEFT_CENTER,
                     "白玉楼",
-                    FontId::proportional(11.0),
-                    p.pink_deep,
+                    semibold_font(12.0),
+                    p.pink_deep.gamma_multiply(0.85),
+                );
+                let count_str = if running_count > 0 {
+                    format!("·  {ready}/{total} ready  ·  ● {running_count} running")
+                } else {
+                    format!("·  {ready}/{total} ready")
+                };
+                ui.painter().text(
+                    Pos2::new(rect.left() + 154.0, cy),
+                    Align2::LEFT_CENTER,
+                    count_str,
+                    FontId::proportional(12.0),
+                    if running_count > 0 { p.running_gold } else { p.text_muted },
                 );
 
-                // Subtle centered window status ribbon
-                if !self.running.is_empty() {
-                    let msg = format!("● {} running", self.running.len());
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        msg,
-                        FontId::proportional(11.5),
-                        p.running_gold,
-                    );
+                // Contrasting frosted tile for top-bar options (uniform height & baseline)
+                let tile_h = 32.0;
+                let tile_rect = Rect::from_min_size(
+                    Pos2::new(tile_left.round(), (cy - tile_h * 0.5).round()),
+                    Vec2::new((tile_right - tile_left).round(), tile_h),
+                );
+                ui.painter().rect_filled(
+                    tile_rect,
+                    CornerRadius::same(11),
+                    p.panel_fill.gamma_multiply(0.84),
+                );
+                ui.painter().rect_stroke(
+                    tile_rect,
+                    CornerRadius::same(11),
+                    Stroke::new(1.0, p.card_stroke.gamma_multiply(0.55)),
+                    StrokeKind::Inside,
+                );
+
+                let inner_h = 26.0;
+                let inner_y = (tile_rect.center().y - inner_h * 0.5).round();
+                let hover_fill = if p.is_dark {
+                    Color32::from_rgba_unmultiplied(125, 211, 252, 36)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+                };
+
+                let mut x = tile_rect.left() + 3.0;
+
+                // Scan button
+                let scan_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(56.0, inner_h));
+                let scan_resp = ui.interact(scan_rect, egui::Id::new("tb_scan"), Sense::click())
+                    .on_hover_text("Scan a folder for Touhou games");
+                if scan_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(scan_rect, CornerRadius::same(8), hover_fill);
+                }
+                ui.painter().text(
+                    Pos2::new(scan_rect.center().x.round(), scan_rect.center().y.round()),
+                    Align2::CENTER_CENTER,
+                    "Scan",
+                    semibold_font(12.0),
+                    p.blue_deep,
+                );
+                if scan_resp.clicked() {
+                    action_scan = true;
+                }
+                x = scan_rect.right() + 2.0;
+
+                // + Add button
+                let add_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(62.0, inner_h));
+                let add_resp = ui.interact(add_rect, egui::Id::new("tb_add"), Sense::click())
+                    .on_hover_text("Add custom Touhou / fangame");
+                if add_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(add_rect, CornerRadius::same(8), hover_fill);
+                }
+                ui.painter().text(
+                    Pos2::new(add_rect.center().x.round(), add_rect.center().y.round()),
+                    Align2::CENTER_CENTER,
+                    "+ Add",
+                    semibold_font(12.0),
+                    p.text_primary,
+                );
+                if add_resp.clicked() {
+                    action_add = true;
+                }
+                x = add_rect.right() + 4.0;
+
+                // Faint divider inside tile
+                ui.painter().line_segment(
+                    [Pos2::new(x.round(), inner_y + 5.0), Pos2::new(x.round(), inner_y + inner_h - 5.0)],
+                    Stroke::new(1.0, p.card_stroke.gamma_multiply(0.45)),
+                );
+                x += 5.0;
+
+                // Theme vector icon button
+                let theme_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(30.0, inner_h));
+                let theme_tip = if p.is_dark { "Switch to Day theme" } else { "Switch to Dusk theme" };
+                let theme_resp = ui.interact(theme_rect, egui::Id::new("tb_theme"), Sense::click())
+                    .on_hover_text(theme_tip);
+                if theme_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(theme_rect, CornerRadius::same(8), hover_fill);
+                }
+                paint_ui_icon(
+                    ui.painter(),
+                    theme_rect.center(),
+                    if p.is_dark { "sun" } else { "moon" },
+                    if theme_resp.hovered() { p.text_primary } else { p.text_secondary },
+                    false,
+                );
+                if theme_resp.clicked() {
+                    action_theme = true;
+                }
+                x = theme_rect.right() + 2.0;
+
+                // Settings vector icon button
+                let set_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(30.0, inner_h));
+                let set_resp = ui.interact(set_rect, egui::Id::new("tb_settings"), Sense::click())
+                    .on_hover_text("Settings");
+                if set_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(set_rect, CornerRadius::same(8), hover_fill);
+                }
+                paint_ui_icon(
+                    ui.painter(),
+                    set_rect.center(),
+                    "gear",
+                    if set_resp.hovered() { p.text_primary } else { p.text_secondary },
+                    false,
+                );
+                if set_resp.clicked() {
+                    action_settings = true;
                 }
 
                 // Right-side custom window controls (minimize, maximize/restore, close)
                 let btns = [
-                    (0u8, "win_min", rect.right() - btn_w * 3.0 - 4.0),
-                    (if is_maximized { 2u8 } else { 1u8 }, "win_max", rect.right() - btn_w * 2.0 - 4.0),
-                    (3u8, "win_close", rect.right() - btn_w - 4.0),
+                    (0u8, "win_min", rect.right() - btn_w * 3.0 - 8.0),
+                    (if is_maximized { 2u8 } else { 1u8 }, "win_max", rect.right() - btn_w * 2.0 - 8.0),
+                    (3u8, "win_close", rect.right() - btn_w - 8.0),
                 ];
 
                 for (kind, id_str, left_x) in btns {
                     let b_rect = Rect::from_min_size(
-                        Pos2::new(left_x, rect.top() + 5.0),
-                        Vec2::new(btn_w - 4.0, bar_h - 10.0),
+                        Pos2::new(left_x, (cy - 14.0).round()),
+                        Vec2::new(btn_w - 4.0, 28.0),
                     );
                     let resp = ui.interact(b_rect, egui::Id::new(id_str), Sense::click());
                     let is_close = kind == 3;
@@ -365,31 +478,18 @@ impl YuyukoLauncherApp {
                         let fill = if is_close {
                             Color32::from_rgb(236, 90, 140)
                         } else if p.is_dark {
-                            Color32::from_rgba_unmultiplied(125, 211, 252, 65)
+                            Color32::from_rgba_unmultiplied(125, 211, 252, 50)
                         } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 195)
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 175)
                         };
                         ui.painter().rect_filled(b_rect, CornerRadius::same(8), fill);
-                        ui.painter().rect_stroke(
-                            b_rect,
-                            CornerRadius::same(8),
-                            Stroke::new(
-                                1.0,
-                                if is_close {
-                                    Color32::from_rgb(255, 198, 220)
-                                } else {
-                                    p.blue
-                                },
-                            ),
-                            StrokeKind::Inside,
-                        );
                     }
                     let icon_col = if is_close && resp.hovered() {
                         Color32::WHITE
                     } else if is_close {
                         p.pink_deep
                     } else {
-                        p.text_primary
+                        p.text_secondary
                     };
                     paint_window_control_icon(ui.painter(), b_rect.center(), kind, icon_col);
 
@@ -403,6 +503,30 @@ impl YuyukoLauncherApp {
                     }
                 }
             });
+
+        if action_scan {
+            self.run_folder_scan();
+        }
+        if action_add {
+            self.custom_draft = CustomGameDraft {
+                code: "FAN".to_string(),
+                year: "2025".to_string(),
+                ..Default::default()
+            };
+            self.show_add_modal = true;
+        }
+        if action_theme {
+            self.config.theme = match self.config.theme {
+                ThemeVariant::Hakugyokurou => ThemeVariant::SaigyouTwilight,
+                ThemeVariant::SaigyouTwilight => ThemeVariant::Hakugyokurou,
+            };
+            let next_p = Palette::for_variant(self.config.theme);
+            apply_egui_style(ctx, &next_p);
+            self.save_config();
+        }
+        if action_settings {
+            self.show_settings = true;
+        }
     }
 
     fn handle_window_resize_handles(&self, ctx: &egui::Context) {
@@ -461,398 +585,179 @@ impl YuyukoLauncherApp {
         }
     }
 
-    fn render_header(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let header_frame = Frame::NONE
-            .fill(p.panel_fill)
-            .stroke(Stroke::new(1.1, p.card_stroke))
-            .corner_radius(CornerRadius::same(16))
-            .inner_margin(Margin::symmetric(18, 12));
-
-        header_frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // Yuyuko Crest
-                let (crest_rect, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-                paint_yuyuko_crest(ui.painter(), crest_rect.center(), 20.0, self.elapsed, p);
-
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Yuyuko")
-                                .size(21.0)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        ui.label(
-                            RichText::new("Launcher")
-                                .size(21.0)
-                                .strong()
-                                .color(p.pink_deep),
-                        );
-                    });
-                    ui.label(
-                        RichText::new("白玉楼 · Touhou Project Library")
-                            .size(11.5)
-                            .color(p.text_muted),
-                    );
-                });
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Settings button
-                    let settings_btn = egui::Button::new(
-                        RichText::new("⚙ Settings").size(12.5).color(p.text_primary),
-                    )
-                    .fill(p.chip_fill)
-                    .stroke(Stroke::new(1.0, p.card_stroke))
-                    .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized([92.0, 32.0], settings_btn).clicked() {
-                        self.show_settings = true;
-                    }
-
-                    // Theme toggle button
-                    let theme_icon = if p.is_dark { "☀ Day" } else { "☾ Dusk" };
-                    let theme_btn = egui::Button::new(
-                        RichText::new(theme_icon).size(12.5).color(p.text_primary),
-                    )
-                    .fill(p.surface_tint)
-                    .stroke(Stroke::new(1.0, p.card_stroke))
-                    .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized([82.0, 32.0], theme_btn).clicked() {
-                        self.config.theme = match self.config.theme {
-                            ThemeVariant::Hakugyokurou => ThemeVariant::SaigyouTwilight,
-                            ThemeVariant::SaigyouTwilight => ThemeVariant::Hakugyokurou,
-                        };
-                        let next_p = Palette::for_variant(self.config.theme);
-                        apply_egui_style(ui.ctx(), &next_p);
-                        self.save_config();
-                    }
-
-                    // Add custom game
-                    let add_btn = egui::Button::new(
-                        RichText::new("+ Add Game").size(12.5).color(p.text_primary),
-                    )
-                    .fill(p.blue_soft)
-                    .stroke(Stroke::new(1.0, p.blue))
-                    .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized([96.0, 32.0], add_btn).clicked() {
-                        self.custom_draft = CustomGameDraft {
-                            code: "FAN".to_string(),
-                            year: "2025".to_string(),
-                            ..Default::default()
-                        };
-                        self.show_add_modal = true;
-                    }
-
-                    // Auto-scan folder
-                    let scan_btn = egui::Button::new(
-                        RichText::new("Scan Folder")
-                            .size(12.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(p.pink)
-                    .stroke(Stroke::new(1.0, p.pink_deep.gamma_multiply(0.5)))
-                    .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized([110.0, 32.0], scan_btn).clicked() {
-                        self.run_folder_scan();
-                    }
-                });
-            });
-        });
-    }
-
-    fn render_stats_and_hero(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let total = self.config.games.len();
-        let ready = self.config.games.iter().filter(|g| g.is_configured()).count();
-        let favorites = self.config.games.iter().filter(|g| g.favorite).count();
-        let total_secs: u64 = self.config.games.iter().map(|g| g.total_play_secs).sum();
-        let running_count = self.running.len();
-
-        let selected_id = self
-            .config
-            .selected_game_id
-            .clone()
-            .unwrap_or_else(|| "th07".to_string());
-        let selected_opt = self
-            .config
-            .games
-            .iter()
-            .find(|g| g.id == selected_id)
-            .cloned();
-
-        let Some(selected) = selected_opt else {
-            return;
-        };
-
-        let avail_w = ui.available_width();
-        let hero_h = 128.0;
-        let (hero_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, hero_h), Sense::hover());
-
-        // Soft drop shadow drawn unclipped beneath hero card
-        ui.painter().rect_filled(
-            hero_rect.translate(Vec2::new(0.0, 3.0)),
-            CornerRadius::same(18),
-            p.shadow,
-        );
-
-        // Hero sky-to-sakura rounded gradient fill (zero square corners!)
-        let (c_tl, c_br) = if p.is_dark {
-            (
-                Color32::from_rgba_unmultiplied(54, 108, 168, 232),
-                Color32::from_rgba_unmultiplied(156, 78, 134, 232),
-            )
-        } else {
-            (
-                Color32::from_rgba_unmultiplied(186, 228, 253, 244),
-                Color32::from_rgba_unmultiplied(253, 206, 230, 246),
-            )
-        };
-        paint_rounded_gradient(
-            ui.painter(),
-            hero_rect,
-            18.0,
-            18.0,
-            18.0,
-            18.0,
-            c_tl,
-            p.card_fill,
-            p.blue_soft,
-            c_br,
-        );
-
-        // Decorative sakura blossoms kept inside the clipped interior
-        let deco_clip = ui.painter().with_clip_rect(hero_rect.shrink(6.0));
-        paint_sakura_blossom(
-            &deco_clip,
-            Pos2::new(hero_rect.right() - 88.0, hero_rect.center().y + 4.0),
-            56.0,
-            self.elapsed * 0.08,
-            Color32::WHITE.gamma_multiply(if p.is_dark { 0.14 } else { 0.42 }),
-            p.pink.gamma_multiply(0.45),
-        );
-        paint_sakura_blossom(
-            &deco_clip,
-            Pos2::new(hero_rect.right() - 180.0, hero_rect.top() + 30.0),
-            24.0,
-            -self.elapsed * 0.14,
-            Color32::WHITE.gamma_multiply(if p.is_dark { 0.10 } else { 0.36 }),
-            p.blue.gamma_multiply(0.45),
-        );
-
-        // Crisp rounded border drawn on top
-        ui.painter().rect_stroke(
-            hero_rect,
-            CornerRadius::same(18),
-            Stroke::new(1.3, Color32::WHITE.gamma_multiply(if p.is_dark { 0.25 } else { 0.85 })),
-            StrokeKind::Inside,
-        );
-
-        // Content overlay inside hero rect
-        let inner = hero_rect.shrink2(Vec2::new(22.0, 14.0));
-        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-        child_ui.horizontal_centered(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.horizontal(|ui| {
-                    let pill_pos = ui.cursor().min;
-                    let r1 = draw_pill(
-                        ui.painter(),
-                        &selected.code,
-                        pill_pos,
-                        p.pink,
-                        Color32::WHITE,
-                        None,
-                    );
-                    ui.add_space(r1.width() + 6.0);
-                    let status_text = if self.is_running(&selected.id) {
-                        "● Running"
-                    } else if selected.exe_exists() {
-                        "● Ready"
-                    } else if selected.is_configured() {
-                        "● Missing Exe"
-                    } else {
-                        "Not Configured"
-                    };
-                    let status_color = if self.is_running(&selected.id) {
-                        p.running_gold
-                    } else if selected.exe_exists() {
-                        p.ready_green
-                    } else {
-                        p.missing_rose
-                    };
-                    let r2 = draw_pill(
-                        ui.painter(),
-                        status_text,
-                        ui.cursor().min,
-                        p.card_fill_hover,
-                        status_color,
-                        Some(Stroke::new(0.8, status_color.gamma_multiply(0.45))),
-                    );
-                    ui.add_space(r2.width() + 6.0);
-                    ui.label(
-                        RichText::new(format!("{} · {}", selected.kind.label(), selected.year))
-                            .size(11.5)
-                            .color(p.text_secondary),
-                    );
-                });
-
-                ui.label(
-                    RichText::new(&selected.title)
-                        .size(21.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui.label(
-                    RichText::new(format!("{}  ·  {}", selected.subtitle, selected.japanese_title))
-                        .size(12.5)
-                        .color(p.text_secondary),
-                );
-
-                // Quick stat bar
-                ui.add_space(3.0);
-                let stats_text = if running_count > 0 {
-                    format!(
-                        "{ready}/{total} Ready  ·  {favorites} Favorites  ·  Playtime: {}  ·  {running_count} Running",
-                        format_playtime(total_secs)
-                    )
-                } else {
-                    format!(
-                        "{ready}/{total} Ready  ·  {favorites} Favorites  ·  Total Playtime: {}",
-                        format_playtime(total_secs)
-                    )
-                };
-                ui.label(RichText::new(stats_text).size(11.5).color(p.text_muted));
-            });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Hero primary action
-                if selected.is_configured() {
-                    let play_label = if self.is_running(&selected.id) {
-                        "▶ Launch Again"
-                    } else {
-                        "▶ Play"
-                    };
-                    let play_btn = egui::Button::new(
-                        RichText::new(play_label)
-                            .size(15.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(p.pink)
-                    .stroke(Stroke::new(1.2, Color32::WHITE.gamma_multiply(0.6)))
-                    .corner_radius(CornerRadius::same(14));
-                    if ui.add_sized([124.0, 44.0], play_btn).clicked() {
-                        self.trigger_launch(&selected.id, LaunchMode::Game);
-                    }
-
-                    if selected.has_custom_exe() {
-                        let cfg_btn = egui::Button::new(
-                            RichText::new("Config").size(13.0).color(p.text_primary),
-                        )
-                        .fill(p.card_fill_hover)
-                        .stroke(Stroke::new(1.0, p.blue))
-                        .corner_radius(CornerRadius::same(12));
-                        if ui.add_sized([76.0, 40.0], cfg_btn).clicked() {
-                            self.trigger_launch(&selected.id, LaunchMode::CustomConfig);
-                        }
-                    }
-                } else {
-                    let link_btn = egui::Button::new(
-                        RichText::new("Locate Exe")
-                            .size(13.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(p.blue)
-                    .stroke(Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.65)))
-                    .corner_radius(CornerRadius::same(14));
-                    if ui.add_sized([132.0, 42.0], link_btn).clicked() {
-                        self.browse_exe_for_game(&selected.id);
-                    }
-                }
-
-                // Detail drawer toggle
-                let d_label = if self.show_detail_drawer {
-                    "Hide Details"
-                } else {
-                    "Details"
-                };
-                let d_btn = egui::Button::new(
-                    RichText::new(d_label).size(12.0).color(p.text_primary),
-                )
-                .fill(p.card_fill)
-                .stroke(Stroke::new(1.0, p.card_stroke))
-                .corner_radius(CornerRadius::same(10));
-                if ui.add_sized([88.0, 34.0], d_btn).clicked() {
-                    self.show_detail_drawer = !self.show_detail_drawer;
-                }
-            });
-        });
-    }
-
     fn render_toolbar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let bar_frame = Frame::NONE
-            .fill(p.panel_fill.gamma_multiply(0.92))
-            .stroke(Stroke::new(1.0, p.card_stroke))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(12, 8));
+        let row_h = 32.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), row_h),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
 
-        bar_frame.show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                // Filter tabs
+                // Clean minimal text tabs (uniform height, only active tab gets a pill fill)
                 for tab in FilterTab::ALL {
                     let active = self.filter_tab == tab;
                     let text = RichText::new(tab.label())
-                        .size(12.5)
-                        .strong()
-                        .color(if active { Color32::WHITE } else { p.text_primary });
+                        .font(semibold_font(12.0))
+                        .color(if active { Color32::WHITE } else { p.text_secondary });
                     let btn = egui::Button::new(text)
-                        .fill(if active { p.chip_active } else { p.chip_fill })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if active { p.pink_deep.gamma_multiply(0.5) } else { p.card_stroke },
-                        ))
-                        .corner_radius(CornerRadius::same(14));
+                        .fill(if active { p.chip_active } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(11))
+                        .min_size(Vec2::new(0.0, 26.0));
                     if ui.add(btn).clicked() {
                         self.filter_tab = tab;
                     }
                 }
 
                 ui.add_space(6.0);
-                // Search input
-                let search = egui::TextEdit::singleline(&mut self.search_query)
-                    .hint_text("Search TH07, Yuyuko, 妖々夢...")
-                    .desired_width(210.0)
-                    .margin(Margin::symmetric(10, 6));
-                ui.add(search);
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Grid / List toggle
-                    let view_label = match self.config.view_mode {
-                        ViewMode::Grid => "▤ List",
-                        ViewMode::List => "▦ Grid",
-                    };
-                    if ui
+                // Simple subtle search input (matched height to tabs & right options tile)
+                let search_fill = p.panel_fill.gamma_multiply(0.55);
+                let search_stroke = p.card_stroke.gamma_multiply(0.45);
+                Frame::NONE
+                    .fill(search_fill)
+                    .stroke(Stroke::new(1.0, search_stroke))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        let search = egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text(
+                                RichText::new("Search")
+                                    .size(12.0)
+                                    .color(p.text_muted.gamma_multiply(0.55)),
+                            )
+                            .frame(false)
+                            .desired_width(148.0);
+                        ui.add(search);
+                    });
+                if !self.search_query.is_empty()
+                    && ui
                         .add(
-                            egui::Button::new(RichText::new(view_label).size(12.0))
-                                .fill(p.chip_fill)
-                                .corner_radius(CornerRadius::same(10)),
+                            egui::Button::new(RichText::new("×").size(13.0).color(p.text_muted))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
                         )
+                        .on_hover_text("Clear search")
                         .clicked()
-                    {
-                        self.config.view_mode = match self.config.view_mode {
-                            ViewMode::Grid => ViewMode::List,
-                            ViewMode::List => ViewMode::Grid,
-                        };
+                {
+                    self.search_query.clear();
+                }
+
+                // Right-aligned unified options tile (exact tight width, zero empty space)
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let hover_fill = if p.is_dark {
+                        Color32::from_rgba_unmultiplied(125, 211, 252, 36)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+                    };
+                    let active_fill = if p.is_dark {
+                        Color32::from_rgba_unmultiplied(252, 142, 192, 52)
+                    } else {
+                        Color32::from_rgba_unmultiplied(239, 108, 162, 42)
+                    };
+
+                    let tile_w = 248.0;
+                    let tile_h = 32.0;
+                    let (tile_rect, _) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::hover());
+                    ui.painter().rect_filled(
+                        tile_rect,
+                        CornerRadius::same(11),
+                        p.panel_fill.gamma_multiply(0.84),
+                    );
+                    ui.painter().rect_stroke(
+                        tile_rect,
+                        CornerRadius::same(11),
+                        Stroke::new(1.0, p.card_stroke.gamma_multiply(0.55)),
+                        StrokeKind::Inside,
+                    );
+
+                    let inner_h = 26.0;
+                    let inner_y = (tile_rect.center().y - inner_h * 0.5).round();
+                    let mut x = tile_rect.left() + 3.0;
+
+                    // 1. Ready-only toggle
+                    let only_ready = self.config.hide_unconfigured;
+                    let ready_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(68.0, inner_h));
+                    let ready_resp = ui
+                        .interact(ready_rect, egui::Id::new("opt_ready"), Sense::click())
+                        .on_hover_text("Show only installed games");
+                    if ready_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let ready_bg = if only_ready {
+                        if p.is_dark {
+                            Color32::from_rgba_unmultiplied(96, 224, 184, 38)
+                        } else {
+                            Color32::from_rgba_unmultiplied(42, 168, 134, 34)
+                        }
+                    } else if ready_resp.hovered() {
+                        hover_fill
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if ready_bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(ready_rect, CornerRadius::same(8), ready_bg);
+                    }
+                    let dot_col = if only_ready { p.ready_green } else { p.text_muted.gamma_multiply(0.6) };
+                    ui.painter().circle_filled(
+                        Pos2::new((ready_rect.left() + 12.0).round(), ready_rect.center().y.round()),
+                        3.2,
+                        dot_col,
+                    );
+                    ui.painter().text(
+                        Pos2::new((ready_rect.left() + 21.0).round(), ready_rect.center().y.round()),
+                        Align2::LEFT_CENTER,
+                        "Ready",
+                        semibold_font(12.0),
+                        if only_ready { p.ready_green } else { p.text_secondary },
+                    );
+                    if ready_resp.clicked() {
+                        self.config.hide_unconfigured = !self.config.hide_unconfigured;
                         self.save_config();
                     }
+                    x = ready_rect.right() + 4.0;
 
-                    // Sort dropdown
-                    egui::ComboBox::from_id_salt("sort_combo")
-                        .width(116.0)
-                        .selected_text(format!("Sort: {}", self.config.sort_mode.label()))
-                        .show_ui(ui, |ui| {
+                    // Divider 1
+                    ui.painter().line_segment(
+                        [Pos2::new(x.round(), inner_y + 5.0), Pos2::new(x.round(), inner_y + inner_h - 5.0)],
+                        Stroke::new(1.0, p.card_stroke.gamma_multiply(0.45)),
+                    );
+                    x += 5.0;
+
+                    // 2. Sort dropdown button
+                    let sort_id = ui.make_persistent_id("sort_popup_menu");
+                    let sort_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(94.0, inner_h));
+                    let sort_resp = ui.interact(sort_rect, egui::Id::new("opt_sort"), Sense::click());
+                    let sort_open = ui.memory(|m| m.is_popup_open(sort_id));
+                    if sort_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if sort_open || sort_resp.hovered() {
+                        ui.painter().rect_filled(sort_rect, CornerRadius::same(8), hover_fill);
+                    }
+                    ui.painter().text(
+                        Pos2::new((sort_rect.left() + 10.0).round(), sort_rect.center().y.round()),
+                        Align2::LEFT_CENTER,
+                        self.config.sort_mode.label(),
+                        semibold_font(12.0),
+                        p.text_primary,
+                    );
+                    paint_ui_icon(
+                        ui.painter(),
+                        Pos2::new(sort_rect.right() - 12.0, sort_rect.center().y),
+                        "chevron_down",
+                        p.text_secondary,
+                        false,
+                    );
+                    if sort_resp.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(sort_id));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        sort_id,
+                        &sort_resp,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(116.0);
                             for mode in SortMode::ALL {
                                 if ui
                                     .selectable_value(&mut self.config.sort_mode, mode, mode.label())
@@ -861,18 +766,82 @@ impl YuyukoLauncherApp {
                                     self.save_config();
                                 }
                             }
-                        });
+                        },
+                    );
+                    x = sort_rect.right() + 4.0;
 
-                    // Ready-only quick checkbox
-                    if ui
-                        .checkbox(&mut self.config.hide_unconfigured, "Only Ready")
-                        .changed()
-                    {
+                    // Divider 2
+                    ui.painter().line_segment(
+                        [Pos2::new(x.round(), inner_y + 5.0), Pos2::new(x.round(), inner_y + inner_h - 5.0)],
+                        Stroke::new(1.0, p.card_stroke.gamma_multiply(0.45)),
+                    );
+                    x += 5.0;
+
+                    // 3. Grid / List icon button
+                    let (view_icon, view_tip) = match self.config.view_mode {
+                        ViewMode::Grid => ("list", "Switch to list view"),
+                        ViewMode::List => ("grid", "Switch to grid view"),
+                    };
+                    let view_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(30.0, inner_h));
+                    let view_resp = ui
+                        .interact(view_rect, egui::Id::new("opt_view"), Sense::click())
+                        .on_hover_text(view_tip);
+                    if view_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(view_rect, CornerRadius::same(8), hover_fill);
+                    }
+                    paint_ui_icon(
+                        ui.painter(),
+                        view_rect.center(),
+                        view_icon,
+                        if view_resp.hovered() { p.text_primary } else { p.text_secondary },
+                        false,
+                    );
+                    if view_resp.clicked() {
+                        self.config.view_mode = match self.config.view_mode {
+                            ViewMode::Grid => ViewMode::List,
+                            ViewMode::List => ViewMode::Grid,
+                        };
                         self.save_config();
                     }
+                    x = view_rect.right() + 2.0;
+
+                    // 4. Details sidebar toggle button
+                    let det_rect = Rect::from_min_size(Pos2::new(x, inner_y), Vec2::new(30.0, inner_h));
+                    let det_resp = ui
+                        .interact(det_rect, egui::Id::new("opt_details"), Sense::click())
+                        .on_hover_text(if self.show_detail_drawer {
+                            "Hide details"
+                        } else {
+                            "Show details"
+                        });
+                    if det_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if self.show_detail_drawer {
+                        ui.painter().rect_filled(det_rect, CornerRadius::same(8), active_fill);
+                    } else if det_resp.hovered() {
+                        ui.painter().rect_filled(det_rect, CornerRadius::same(8), hover_fill);
+                    }
+                    paint_ui_icon(
+                        ui.painter(),
+                        det_rect.center(),
+                        "sidebar",
+                        if self.show_detail_drawer {
+                            p.pink_deep
+                        } else if det_resp.hovered() {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
+                        self.show_detail_drawer,
+                    );
+                    if det_resp.clicked() {
+                        self.show_detail_drawer = !self.show_detail_drawer;
+                    }
                 });
-            });
-        });
+            },
+        );
     }
 
     fn render_game_grid(&mut self, ui: &mut egui::Ui, indices: &[usize], p: &Palette) {
@@ -909,13 +878,13 @@ impl YuyukoLauncherApp {
             })
             .show(ui, |ui| {
                 let avail = (ui.available_width() - 2.0).max(260.0);
-                let spacing = 12.0;
-                let min_card_w = 224.0;
+                let spacing = 15.0;
+                let min_card_w = 220.0;
                 let cols = ((avail + spacing) / (min_card_w + spacing)).floor().max(1.0) as usize;
                 let card_w = ((avail - spacing * (cols.saturating_sub(1) as f32)) / cols as f32)
                     .floor()
-                    .max(200.0);
-                let card_h = 192.0;
+                    .max(196.0);
+                let card_h = 136.0;
 
                 for row_chunk in indices.chunks(cols) {
                     ui.horizontal(|ui| {
@@ -926,7 +895,7 @@ impl YuyukoLauncherApp {
                             let is_running = self.is_running(&game.id);
 
                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                            let hovered = resp.hovered();
+                            let hovered = ui.rect_contains_pointer(rect);
                             if hovered {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -936,11 +905,11 @@ impl YuyukoLauncherApp {
                                 rect
                             };
 
-                            // Card shadow & frosted glass body
+                            // Soft card shadow & frosted glass body
                             ui.painter().rect_filled(
-                                draw_rect.translate(Vec2::new(0.0, if hovered { 5.0 } else { 2.5 })),
+                                draw_rect.translate(Vec2::new(0.0, if hovered { 4.0 } else { 2.0 })),
                                 CornerRadius::same(14),
-                                p.shadow,
+                                p.shadow.gamma_multiply(0.75),
                             );
                             ui.painter().rect_filled(
                                 draw_rect,
@@ -948,12 +917,12 @@ impl YuyukoLauncherApp {
                                 if hovered || is_selected {
                                     p.card_fill_hover
                                 } else {
-                                    p.card_fill
+                                    p.card_fill.gamma_multiply(0.92)
                                 },
                             );
 
                             // Top artwork banner with rounded top corners matching the card
-                            let banner_rect = Rect::from_min_size(draw_rect.min, Vec2::new(card_w, 78.0));
+                            let banner_rect = Rect::from_min_size(draw_rect.min, Vec2::new(card_w, 66.0));
                             paint_game_banner_art(
                                 ui.painter(),
                                 banner_rect,
@@ -967,137 +936,151 @@ impl YuyukoLauncherApp {
                                 self.elapsed,
                             );
 
-                            // Favorite star button in top-right corner of banner
+                            // Favorite star: visible only when favorited or hovering card
                             let star_rect = Rect::from_min_size(
-                                Pos2::new(draw_rect.right() - 34.0, draw_rect.top() + 8.0),
-                                Vec2::splat(26.0),
+                                Pos2::new(draw_rect.right() - 32.0, draw_rect.top() + 8.0),
+                                Vec2::splat(24.0),
                             );
-                            let star_resp = ui.interact(
-                                star_rect,
-                                ui.id().with(("fav_btn", &game.id)),
-                                Sense::click(),
-                            );
-                            let star_bg = if game.favorite {
-                                p.pink
-                            } else {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, if p.is_dark { 60 } else { 170 })
-                            };
-                            ui.painter()
-                                .circle_filled(star_rect.center(), 11.5, star_bg);
-                            ui.painter().text(
-                                star_rect.center(),
-                                Align2::CENTER_CENTER,
-                                if game.favorite { "★" } else { "☆" },
-                                FontId::proportional(13.0),
-                                if game.favorite {
-                                    Color32::WHITE
+                            let mut star_clicked = false;
+                            if game.favorite || hovered {
+                                let star_resp = ui.interact(
+                                    star_rect,
+                                    ui.id().with(("fav_btn", &game.id)),
+                                    Sense::click(),
+                                );
+                                let star_bg = if game.favorite {
+                                    p.pink
                                 } else {
-                                    p.text_primary
-                                },
-                            );
-                            if star_resp.clicked() {
-                                clicked_fav = Some(game.id.clone());
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, if p.is_dark { 50 } else { 155 })
+                                };
+                                ui.painter()
+                                    .circle_filled(star_rect.center(), 10.5, star_bg);
+                                paint_star_icon(
+                                    ui.painter(),
+                                    star_rect.center(),
+                                    5.6,
+                                    game.favorite,
+                                    if game.favorite {
+                                        Color32::WHITE
+                                    } else {
+                                        p.text_primary
+                                    },
+                                );
+                                if star_resp.clicked() {
+                                    star_clicked = true;
+                                    clicked_fav = Some(game.id.clone());
+                                }
                             }
 
-                            // Title & metadata clipped cleanly inside card width
-                            let body_left = draw_rect.left() + 12.0;
-                            let body_w = card_w - 24.0;
+                            // Minimal 2-line card body: Title + quiet status dot & year/kind
+                            let body_left = draw_rect.left() + 13.0;
+                            let body_w = card_w - 26.0;
                             let body_clip = ui.painter().with_clip_rect(
                                 Rect::from_min_size(
                                     Pos2::new(body_left, banner_rect.bottom() + 2.0),
-                                    Vec2::new(body_w, 72.0),
+                                    Vec2::new(body_w, 64.0),
                                 ),
                             );
                             let mut title_display = game.title.clone();
-                            if title_display.chars().count() > 28 {
-                                title_display = title_display.chars().take(27).collect::<String>() + "…";
+                            if title_display.chars().count() > 26 {
+                                title_display = title_display.chars().take(25).collect::<String>() + "…";
                             }
                             body_clip.text(
-                                Pos2::new(body_left, banner_rect.bottom() + 9.0),
+                                Pos2::new(body_left.round(), (banner_rect.bottom() + 12.0).round()),
                                 Align2::LEFT_TOP,
                                 title_display,
-                                FontId::proportional(13.5),
+                                semibold_font(14.0),
                                 p.text_primary,
                             );
+
+                            let meta_y = (draw_rect.bottom() - 28.0).round();
+                            let dot_col = if is_running {
+                                p.running_gold
+                            } else if game.exe_exists() {
+                                p.ready_green
+                            } else if game.is_configured() {
+                                p.missing_rose
+                            } else {
+                                p.text_muted.gamma_multiply(0.45)
+                            };
+                            body_clip.circle_filled(Pos2::new(body_left + 3.5, meta_y + 8.0), 3.0, dot_col);
                             body_clip.text(
-                                Pos2::new(body_left, banner_rect.bottom() + 29.0),
+                                Pos2::new((body_left + 12.0).round(), meta_y),
                                 Align2::LEFT_TOP,
-                                format!("{} · {}", game.kind.label(), game.year),
-                                FontId::proportional(11.0),
+                                format!("{} · {}", game.year, game.kind.label()),
+                                FontId::proportional(12.0),
                                 p.text_muted,
                             );
 
-                            // Status + playtime line
-                            let status_y = banner_rect.bottom() + 50.0;
-                            let (dot_col, status_str) = if is_running {
-                                (p.running_gold, "Running")
-                            } else if game.exe_exists() {
-                                (p.ready_green, "Ready")
-                            } else if game.is_configured() {
-                                (p.missing_rose, "Missing file")
-                            } else {
-                                (p.text_muted, "Not linked")
-                            };
-                            body_clip.circle_filled(Pos2::new(body_left + 4.0, status_y + 6.5), 4.0, dot_col);
-                            body_clip.text(
-                                Pos2::new(body_left + 13.0, status_y),
-                                Align2::LEFT_TOP,
-                                status_str,
-                                FontId::proportional(11.5),
-                                dot_col,
-                            );
-                            if game.total_play_secs > 0 || game.play_count > 0 {
+                            let mut action_clicked = false;
+                            if hovered || is_running {
+                                let pill_w = if game.is_configured() { 68.0 } else { 72.0 };
+                                let btn_rect = Rect::from_min_size(
+                                    Pos2::new((draw_rect.right() - 12.0 - pill_w).round(), (draw_rect.bottom() - 32.0).round()),
+                                    Vec2::new(pill_w, 22.0),
+                                );
+                                let action_resp = ui.interact(
+                                    btn_rect,
+                                    ui.id().with(("card_act", &game.id)),
+                                    Sense::click(),
+                                );
+                                let btn_fill = if game.is_configured() {
+                                    if action_resp.hovered() { p.pink_deep } else { p.pink }
+                                } else if action_resp.hovered() {
+                                    p.blue_deep
+                                } else {
+                                    p.blue_soft
+                                };
+                                let btn_fg = if game.is_configured() || action_resp.hovered() {
+                                    Color32::WHITE
+                                } else {
+                                    p.text_primary
+                                };
+                                ui.painter().rect_filled(btn_rect, CornerRadius::same(11), btn_fill);
+                                let cy = btn_rect.center().y.round();
+                                if game.is_configured() && !is_running {
+                                    paint_play_triangle(
+                                        ui.painter(),
+                                        Pos2::new(btn_rect.center().x - 16.0, cy),
+                                        3.8,
+                                        btn_fg,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new((btn_rect.center().x + 5.0).round(), cy),
+                                        Align2::CENTER_CENTER,
+                                        "Play",
+                                        semibold_font(12.0),
+                                        btn_fg,
+                                    );
+                                } else {
+                                    ui.painter().text(
+                                        Pos2::new(btn_rect.center().x.round(), cy),
+                                        Align2::CENTER_CENTER,
+                                        if game.is_configured() { "Running" } else { "Link" },
+                                        semibold_font(12.0),
+                                        btn_fg,
+                                    );
+                                }
+                                if action_resp.clicked() {
+                                    action_clicked = true;
+                                }
+                            } else if game.total_play_secs > 0 {
                                 body_clip.text(
-                                    Pos2::new(draw_rect.right() - 12.0, status_y),
+                                    Pos2::new((draw_rect.right() - 13.0).round(), meta_y),
                                     Align2::RIGHT_TOP,
                                     format_playtime(game.total_play_secs),
-                                    FontId::proportional(11.0),
-                                    p.text_secondary,
+                                    FontId::proportional(12.0),
+                                    p.text_muted.gamma_multiply(0.8),
                                 );
                             }
 
-                            // Bottom primary action strip inside card
-                            let btn_rect = Rect::from_min_size(
-                                Pos2::new(body_left, draw_rect.bottom() - 36.0),
-                                Vec2::new(body_w, 26.0),
-                            );
-                            let action_resp = ui.interact(
-                                btn_rect,
-                                ui.id().with(("card_act", &game.id)),
-                                Sense::click(),
-                            );
-                            let btn_fill = if game.is_configured() {
-                                if action_resp.hovered() { p.pink_deep } else { p.pink }
-                            } else if action_resp.hovered() {
-                                p.blue_deep
-                            } else {
-                                p.blue_soft
-                            };
-                            let btn_fg = if game.is_configured() || action_resp.hovered() {
-                                Color32::WHITE
-                            } else {
-                                p.text_primary
-                            };
-                            ui.painter().rect_filled(btn_rect, CornerRadius::same(8), btn_fill);
-                            ui.painter().text(
-                                btn_rect.center(),
-                                Align2::CENTER_CENTER,
-                                if game.is_configured() {
-                                    if is_running { "▶ Running..." } else { "▶ Play" }
-                                } else {
-                                    "Link Executable"
-                                },
-                                FontId::proportional(12.0),
-                                btn_fg,
-                            );
-
-                            // Crisp rounded card border painted last so it cleanly frames the banner
+                            // Whisper-thin card border; crisp accent only when selected
                             let border_stroke = if is_selected {
-                                Stroke::new(2.0, p.card_stroke_active)
+                                Stroke::new(1.8, p.card_stroke_active)
                             } else if hovered {
-                                Stroke::new(1.6, p.blue)
+                                Stroke::new(1.2, p.blue.gamma_multiply(0.75))
                             } else {
-                                Stroke::new(1.1, p.card_stroke)
+                                Stroke::new(1.0, p.card_stroke.gamma_multiply(0.5))
                             };
                             ui.painter().rect_stroke(
                                 draw_rect,
@@ -1106,7 +1089,7 @@ impl YuyukoLauncherApp {
                                 StrokeKind::Inside,
                             );
 
-                            if action_resp.clicked() {
+                            if action_clicked {
                                 clicked_select = Some(game.id.clone());
                                 if game.is_configured() {
                                     clicked_play = Some(game.id.clone());
@@ -1120,7 +1103,7 @@ impl YuyukoLauncherApp {
                                 } else {
                                     clicked_browse = Some(game.id.clone());
                                 }
-                            } else if resp.clicked() && !star_resp.clicked() {
+                            } else if resp.clicked() && !star_clicked {
                                 clicked_select = Some(game.id.clone());
                             }
                         }
@@ -1159,10 +1142,10 @@ impl YuyukoLauncherApp {
             let is_running = self.is_running(&game.id);
 
             let row_frame = Frame::NONE
-                .fill(if is_selected { p.card_fill_hover } else { p.card_fill })
+                .fill(if is_selected { p.card_fill_hover } else { p.card_fill.gamma_multiply(0.85) })
                 .stroke(Stroke::new(
-                    if is_selected { 1.6 } else { 1.0 },
-                    if is_selected { p.card_stroke_active } else { p.card_stroke },
+                    if is_selected { 1.5 } else { 1.0 },
+                    if is_selected { p.card_stroke_active } else { p.card_stroke.gamma_multiply(0.45) },
                 ))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(12, 8));
@@ -1182,37 +1165,60 @@ impl YuyukoLauncherApp {
                         ui.add_space(r.width() + 10.0);
 
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(
                                 RichText::new(&game.title)
-                                    .size(13.5)
-                                    .strong()
+                                    .font(semibold_font(14.0))
                                     .color(p.text_primary),
                             );
                             ui.label(
                                 RichText::new(format!("{} · {} · {}", game.japanese_title, game.kind.label(), game.year))
-                                    .size(11.0)
+                                    .font(semibold_font(12.0))
                                     .color(p.text_muted),
                             );
                         });
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if game.is_configured() {
-                                let label = if is_running { "Running" } else { "▶ Play" };
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
-                                            .fill(p.pink)
-                                            .corner_radius(CornerRadius::same(8)),
-                                    )
-                                    .clicked()
-                                {
+                                let (btn_rect, btn_resp) =
+                                    ui.allocate_exact_size(Vec2::new(72.0, 26.0), Sense::click());
+                                if btn_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                let fill = if btn_resp.hovered() { p.pink_deep } else { p.pink };
+                                ui.painter().rect_filled(btn_rect, CornerRadius::same(8), fill);
+                                let cy = btn_rect.center().y.round();
+                                if is_running {
+                                    ui.painter().text(
+                                        Pos2::new(btn_rect.center().x.round(), cy),
+                                        Align2::CENTER_CENTER,
+                                        "Running",
+                                        semibold_font(12.0),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    paint_play_triangle(
+                                        ui.painter(),
+                                        Pos2::new(btn_rect.center().x - 16.0, cy),
+                                        3.8,
+                                        Color32::WHITE,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new((btn_rect.center().x + 5.0).round(), cy),
+                                        Align2::CENTER_CENTER,
+                                        "Play",
+                                        semibold_font(12.0),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                if btn_resp.clicked() {
                                     clicked_play = Some(game.id.clone());
                                 }
                             } else if ui
                                 .add(
-                                    egui::Button::new(RichText::new("Link Exe").color(p.text_primary))
-                                        .fill(p.blue_soft)
+                                    egui::Button::new(RichText::new("Link").font(semibold_font(12.0)).color(p.text_secondary))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::new(1.0, p.card_stroke.gamma_multiply(0.6)))
                                         .corner_radius(CornerRadius::same(8)),
                                 )
                                 .clicked()
@@ -1220,11 +1226,13 @@ impl YuyukoLauncherApp {
                                 clicked_browse = Some(game.id.clone());
                             }
 
-                            ui.label(
-                                RichText::new(format_playtime(game.total_play_secs))
-                                    .size(11.5)
-                                    .color(p.text_secondary),
-                            );
+                            if game.total_play_secs > 0 {
+                                ui.label(
+                                    RichText::new(format_playtime(game.total_play_secs))
+                                        .size(12.0)
+                                        .color(p.text_muted),
+                                );
+                            }
                         });
                     });
                 })
@@ -1266,18 +1274,18 @@ impl YuyukoLauncherApp {
         let mut delete_custom = false;
 
         let panel_frame = Frame::NONE
-            .fill(p.panel_fill)
-            .stroke(Stroke::new(1.1, p.card_stroke))
+            .fill(p.panel_fill.gamma_multiply(0.88))
+            .stroke(Stroke::new(1.0, p.card_stroke.gamma_multiply(0.6)))
             .corner_radius(CornerRadius::same(16))
-            .inner_margin(Margin::same(14));
+            .inner_margin(Margin::same(16));
 
         panel_frame.show(ui, |ui| {
             ScrollArea::vertical().id_salt("drawer_scroll").show(ui, |ui| {
                 let g = &mut self.config.games[pos];
 
-                // Mini cover header with rounded corners on all 4 sides
-                let avail_w = (ui.available_width() - 6.0).max(160.0);
-                let (banner_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 92.0), Sense::hover());
+                // Compact cover header
+                let avail_w = (ui.available_width() - 2.0).max(160.0);
+                let (banner_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 76.0), Sense::hover());
                 paint_game_banner_art(
                     ui.painter(),
                     banner_rect,
@@ -1291,44 +1299,82 @@ impl YuyukoLauncherApp {
                     self.elapsed,
                 );
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&g.title).size(16.0).strong().color(p.text_primary));
+                ui.add_space(10.0);
+                let is_running = self.running.iter().any(|r| r.game_id == g.id);
+                ui.label(RichText::new(&g.title).font(semibold_font(17.0)).color(p.text_primary));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (status_text, status_color) = if is_running {
+                        ("● Running", p.running_gold)
+                    } else if g.exe_exists() {
+                        ("● Ready", p.ready_green)
+                    } else if g.is_configured() {
+                        ("● Missing", p.missing_rose)
+                    } else {
+                        ("○ Not linked", p.text_muted)
+                    };
+                    ui.label(RichText::new(status_text).font(semibold_font(12.0)).color(status_color));
+                    ui.label(
+                        RichText::new(format!("· {} · {}", g.subtitle, g.year))
+                            .size(12.0)
+                            .color(p.text_muted),
+                    );
                 });
-                ui.label(RichText::new(format!("{} ({})", g.subtitle, g.year)).size(12.0).color(p.text_secondary));
-                ui.add_space(4.0);
-                ui.label(RichText::new(&g.description).size(12.0).color(p.text_secondary));
 
-                // Tags
+                ui.add_space(8.0);
+                ui.label(RichText::new(&g.description).size(13.0).color(p.text_secondary));
+
+                // Quiet text tags instead of bordered chips
                 if !g.tags.is_empty() {
                     ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for tag in &g.tags {
-                            let r = draw_pill(
-                                ui.painter(),
-                                tag,
-                                ui.cursor().min,
-                                p.surface_tint,
-                                p.pink_deep,
-                                Some(Stroke::new(0.8, p.pink_soft)),
-                            );
-                            ui.add_space(r.width() + 5.0);
-                        }
-                    });
+                    ui.label(
+                        RichText::new(g.tags.join("  ·  "))
+                            .size(12.0)
+                            .color(p.pink_deep.gamma_multiply(0.8)),
+                    );
                 }
 
-                ui.add_space(10.0);
-                // Primary action buttons
+                ui.add_space(12.0);
+                // Primary action row (mathematically centered vector Play triangle & Star)
                 ui.horizontal(|ui| {
-                    let play_btn = egui::Button::new(
-                        RichText::new(if g.is_configured() { "▶ Play Game" } else { "Link Executable" })
-                            .size(13.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(if g.is_configured() { p.pink } else { p.blue })
-                    .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized([ui.available_width() - 42.0, 36.0], play_btn).clicked() {
+                    let play_w = (ui.available_width() - 44.0).max(120.0);
+                    let (play_rect, play_resp) = ui.allocate_exact_size(Vec2::new(play_w, 36.0), Sense::click());
+                    if play_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let play_fill = if g.is_configured() {
+                        if play_resp.hovered() { p.pink_deep } else { p.pink }
+                    } else if play_resp.hovered() {
+                        p.blue_deep
+                    } else {
+                        p.blue
+                    };
+                    ui.painter().rect_filled(play_rect, CornerRadius::same(10), play_fill);
+                    let pcy = play_rect.center().y.round();
+                    if g.is_configured() {
+                        paint_play_triangle(
+                            ui.painter(),
+                            Pos2::new(play_rect.center().x - 19.0, pcy),
+                            4.8,
+                            Color32::WHITE,
+                        );
+                        ui.painter().text(
+                            Pos2::new((play_rect.center().x + 6.0).round(), pcy),
+                            Align2::CENTER_CENTER,
+                            "Play",
+                            semibold_font(14.0),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        ui.painter().text(
+                            Pos2::new(play_rect.center().x.round(), pcy),
+                            Align2::CENTER_CENTER,
+                            "Link Executable",
+                            semibold_font(14.0),
+                            Color32::WHITE,
+                        );
+                    }
+                    if play_resp.clicked() {
                         if g.is_configured() {
                             launch_mode = Some(LaunchMode::Game);
                         } else {
@@ -1336,169 +1382,192 @@ impl YuyukoLauncherApp {
                         }
                     }
 
-                    let fav_btn = egui::Button::new(
-                        RichText::new(if g.favorite { "★" } else { "☆" })
-                            .size(16.0)
-                            .color(if g.favorite { Color32::WHITE } else { p.pink }),
-                    )
-                    .fill(if g.favorite { p.pink } else { p.chip_fill })
-                    .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized([34.0, 36.0], fav_btn).clicked() {
+                    let (fav_rect, fav_resp) = ui.allocate_exact_size(Vec2::new(36.0, 36.0), Sense::click());
+                    if fav_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let fav_fill = if g.favorite {
+                        if fav_resp.hovered() { p.pink_deep } else { p.pink }
+                    } else if fav_resp.hovered() {
+                        p.chip_fill
+                    } else {
+                        p.chip_fill.gamma_multiply(0.6)
+                    };
+                    ui.painter().rect_filled(fav_rect, CornerRadius::same(10), fav_fill);
+                    paint_star_icon(
+                        ui.painter(),
+                        fav_rect.center(),
+                        6.8,
+                        g.favorite,
+                        if g.favorite { Color32::WHITE } else { p.text_secondary },
+                    );
+                    if fav_resp.clicked() {
                         g.favorite = !g.favorite;
                         dirty = true;
                     }
                 });
 
-                ui.horizontal_wrapped(|ui| {
-                    if g.has_custom_exe()
-                        && ui
-                            .button("⚙ custom.exe")
-                            .clicked()
-                    {
-                        launch_mode = Some(LaunchMode::CustomConfig);
-                    }
-                    if let Some(dir) = g.game_dir() {
-                        if ui.button("Open Folder").clicked() {
-                            open_dir_path = Some(dir);
-                        }
-                    }
-                    if self.config.thcrap_loader_path.as_deref().is_some_and(|s| !s.trim().is_empty())
-                        && ui.button("Launch thcrap").clicked()
-                    {
-                        launch_mode = Some(LaunchMode::Thcrap);
-                    }
-                });
-
-                ui.add_space(10.0);
-                ui.separator();
-
-                // Stats card
-                ui.label(RichText::new("Play Stats").size(12.5).strong().color(p.text_primary));
-                egui::Grid::new("stats_grid")
-                    .num_columns(2)
-                    .spacing([18.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Total Playtime").size(11.5).color(p.text_muted));
-                        ui.label(RichText::new(format_playtime(g.total_play_secs)).size(11.5).strong());
-                        ui.end_row();
-                        ui.label(RichText::new("Launches").size(11.5).color(p.text_muted));
-                        ui.label(RichText::new(g.play_count.to_string()).size(11.5).strong());
-                        ui.end_row();
-                        ui.label(RichText::new("Last Played").size(11.5).color(p.text_muted));
-                        ui.label(RichText::new(format_relative_time(g.last_played_unix)).size(11.5).strong());
-                        ui.end_row();
-                    });
-
-                ui.add_space(10.0);
-                ui.separator();
-
-                // Executables & Options
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Paths & Launch Options").size(12.5).strong().color(p.text_primary));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button(if self.edit_mode { "Done" } else { "Edit" }).clicked() {
-                            self.edit_mode = !self.edit_mode;
-                        }
-                    });
-                });
-
-                let exe_label = shorten_path(g.exe_path.as_deref().unwrap_or("Not configured"), 34);
-                let exe_ok = g.exe_exists();
-                let exe_configured = g.is_configured();
-                ui.label(RichText::new("Game Executable").size(11.0).color(p.text_muted));
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&exe_label)
-                            .size(11.0)
-                            .color(if exe_ok { p.text_primary } else { p.missing_rose }),
-                    );
-                    if ui.small_button("Browse").clicked() {
-                        browse_main = true;
-                    }
-                    if exe_configured && ui.small_button("Clear").clicked() {
-                        g.exe_path = None;
-                        dirty = true;
-                    }
-                });
-
-                if self.edit_mode {
+                // Quiet secondary actions
+                let has_thcrap = self
+                    .config
+                    .thcrap_loader_path
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+                if g.has_custom_exe() || g.game_dir().is_some() || has_thcrap {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("custom.exe Path").size(11.0).color(p.text_muted));
-                    ui.horizontal(|ui| {
-                        let c_label = g.custom_exe_path.as_deref().unwrap_or("Auto-detect");
-                        ui.label(RichText::new(shorten_path(c_label, 30)).size(11.0));
-                        if ui.small_button("Browse").clicked() {
-                            browse_custom = true;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let sec_btn = |label: &str| {
+                            egui::Button::new(RichText::new(label).font(semibold_font(12.0)).color(p.text_secondary))
+                                .fill(p.chip_fill.gamma_multiply(0.5))
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(8))
+                        };
+                        if g.has_custom_exe() && ui.add(sec_btn("Config")).clicked() {
+                            launch_mode = Some(LaunchMode::CustomConfig);
+                        }
+                        if let Some(dir) = g.game_dir() {
+                            if ui.add(sec_btn("Folder")).clicked() {
+                                open_dir_path = Some(dir);
+                            }
+                        }
+                        if has_thcrap && ui.add(sec_btn("thcrap")).clicked() {
+                            launch_mode = Some(LaunchMode::Thcrap);
                         }
                     });
-
-                    ui.label(RichText::new("vpatch.exe Path").size(11.0).color(p.text_muted));
-                    ui.horizontal(|ui| {
-                        let v_label = g.vpatch_path.as_deref().unwrap_or("Auto-detect");
-                        ui.label(RichText::new(shorten_path(v_label, 30)).size(11.0));
-                        if ui.small_button("Browse").clicked() {
-                            browse_vpatch = true;
-                        }
-                    });
-
-                    ui.label(RichText::new("Launch Arguments").size(11.0).color(p.text_muted));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut g.launch_args)
-                                .hint_text("e.g. -window")
-                                .desired_width(f32::INFINITY),
-                        )
-                        .changed()
-                    {
-                        dirty = true;
-                    }
-
-                    ui.label(RichText::new("thcrap Game ID").size(11.0).color(p.text_muted));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut g.thcrap_game_id)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .changed()
-                    {
-                        dirty = true;
-                    }
                 }
 
-                ui.add_space(4.0);
-                if ui.checkbox(&mut g.use_vpatch, "Prefer vpatch.exe when available").changed() {
-                    dirty = true;
-                }
-                if ui.checkbox(&mut g.use_thcrap, "Launch via thcrap patcher by default").changed() {
-                    dirty = true;
-                }
-
-                ui.add_space(8.0);
-                ui.label(RichText::new("Personal Notes").size(12.0).strong().color(p.text_primary));
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut g.notes)
-                            .hint_text("High score goals, shot type favorites, spell cards...")
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
+                // Compact inline play stats
+                ui.add_space(12.0);
+                let launch_word = if g.play_count == 1 { "launch" } else { "launches" };
+                let stats_line = if g.play_count > 0 || g.total_play_secs > 0 {
+                    format!(
+                        "{} played  ·  {} {}  ·  {}",
+                        format_playtime(g.total_play_secs),
+                        g.play_count,
+                        launch_word,
+                        format_relative_time(g.last_played_unix),
                     )
-                    .changed()
-                {
-                    dirty = true;
-                }
+                } else {
+                    "Not played yet".to_string()
+                };
+                ui.label(RichText::new(stats_line).size(12.0).color(p.text_muted));
 
-                if g.is_custom {
-                    ui.add_space(8.0);
+                ui.add_space(10.0);
+                // Collapsible Options & Notes so the default sidebar stays calm & minimal
+                egui::CollapsingHeader::new(
+                    RichText::new("Options & Notes")
+                        .font(semibold_font(12.0))
+                        .color(p.text_secondary),
+                )
+                .id_salt(("game_options", &g.id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    let exe_label = shorten_path(g.exe_path.as_deref().unwrap_or("Not configured"), 30);
+                    let exe_ok = g.exe_exists();
+                    let exe_configured = g.is_configured();
+                    ui.label(RichText::new("Executable").size(12.0).color(p.text_muted));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&exe_label)
+                                .size(12.0)
+                                .color(if exe_ok { p.text_primary } else { p.missing_rose }),
+                        );
+                        if ui.small_button("Browse").clicked() {
+                            browse_main = true;
+                        }
+                        if exe_configured && ui.small_button("Clear").clicked() {
+                            g.exe_path = None;
+                            dirty = true;
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    if ui.checkbox(&mut g.use_vpatch, "Prefer vpatch.exe").changed() {
+                        dirty = true;
+                    }
+                    if ui.checkbox(&mut g.use_thcrap, "Launch via thcrap").changed() {
+                        dirty = true;
+                    }
+
+                    ui.add_space(4.0);
+                    if ui.small_button(if self.edit_mode { "Hide Advanced" } else { "Advanced Paths" }).clicked() {
+                        self.edit_mode = !self.edit_mode;
+                    }
+
+                    if self.edit_mode {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("custom.exe").size(12.0).color(p.text_muted));
+                        ui.horizontal(|ui| {
+                            let c_label = g.custom_exe_path.as_deref().unwrap_or("Auto-detect");
+                            ui.label(RichText::new(shorten_path(c_label, 26)).size(12.0));
+                            if ui.small_button("Browse").clicked() {
+                                browse_custom = true;
+                            }
+                        });
+
+                        ui.label(RichText::new("vpatch.exe").size(12.0).color(p.text_muted));
+                        ui.horizontal(|ui| {
+                            let v_label = g.vpatch_path.as_deref().unwrap_or("Auto-detect");
+                            ui.label(RichText::new(shorten_path(v_label, 26)).size(12.0));
+                            if ui.small_button("Browse").clicked() {
+                                browse_vpatch = true;
+                            }
+                        });
+
+                        ui.label(RichText::new("Launch Arguments").size(12.0).color(p.text_muted));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut g.launch_args)
+                                    .hint_text("e.g. -window")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+
+                        ui.label(RichText::new("thcrap Game ID").size(12.0).color(p.text_muted));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut g.thcrap_game_id)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Notes").size(12.0).color(p.text_muted));
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Remove Custom Game").color(p.missing_rose))
-                                .fill(p.card_fill),
+                            egui::TextEdit::multiline(&mut g.notes)
+                                .hint_text("High score goals, favorite shot types...")
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
                         )
-                        .clicked()
+                        .changed()
                     {
-                        delete_custom = true;
+                        dirty = true;
                     }
-                }
+
+                    if g.is_custom {
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Remove Custom Game").color(p.missing_rose))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE),
+                            )
+                            .clicked()
+                        {
+                            delete_custom = true;
+                        }
+                    }
+                });
             });
         });
 
@@ -1871,16 +1940,12 @@ impl eframe::App for YuyukoLauncherApp {
         // Main transparent layout shell
         egui::CentralPanel::default()
             .frame(Frame::NONE.inner_margin(Margin {
-                left: 16,
-                right: 16,
+                left: 18,
+                right: 18,
                 top: 12,
                 bottom: 14,
             }))
             .show(ctx, |ui| {
-                self.render_header(ui, &p);
-                ui.add_space(10.0);
-                self.render_stats_and_hero(ui, &p);
-                ui.add_space(10.0);
                 self.render_toolbar(ui, &p);
                 ui.add_space(10.0);
 
@@ -1888,8 +1953,8 @@ impl eframe::App for YuyukoLauncherApp {
                 let show_drawer = self.show_detail_drawer && ui.available_width() > 740.0;
 
                 if show_drawer {
-                    let drawer_w = 310.0;
-                    let main_w = (ui.available_width() - drawer_w - 12.0).max(320.0);
+                    let drawer_w = 296.0;
+                    let main_w = (ui.available_width() - drawer_w - 14.0).max(320.0);
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
                             Vec2::new(main_w, ui.available_height()),

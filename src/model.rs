@@ -24,7 +24,6 @@ impl GameKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterTab {
     All,
-    Installed,
     Favorites,
     Mainline,
     Spinoff,
@@ -33,9 +32,8 @@ pub enum FilterTab {
 }
 
 impl FilterTab {
-    pub const ALL: [FilterTab; 7] = [
+    pub const ALL: [FilterTab; 6] = [
         FilterTab::All,
-        FilterTab::Installed,
         FilterTab::Favorites,
         FilterTab::Mainline,
         FilterTab::Spinoff,
@@ -46,7 +44,6 @@ impl FilterTab {
     pub fn label(self) -> &'static str {
         match self {
             FilterTab::All => "All",
-            FilterTab::Installed => "Ready",
             FilterTab::Favorites => "Favorites",
             FilterTab::Mainline => "Mainline",
             FilterTab::Spinoff => "Spin-offs",
@@ -225,7 +222,6 @@ impl GameEntry {
     pub fn matches_filter(&self, tab: FilterTab) -> bool {
         match tab {
             FilterTab::All => true,
-            FilterTab::Installed => self.is_configured(),
             FilterTab::Favorites => self.favorite,
             FilterTab::Mainline => self.kind == GameKind::Mainline,
             FilterTab::Spinoff => self.kind == GameKind::Spinoff,

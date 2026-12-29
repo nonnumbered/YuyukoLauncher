@@ -155,44 +155,69 @@ pub fn apply_egui_style(ctx: &egui::Context, p: &Palette) {
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.scroll.floating = true;
     style.spacing.scroll.bar_width = 7.0;
+    style.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+    style.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
+    style.text_styles.insert(egui::TextStyle::Button, semibold_font(13.0));
+    style.text_styles.insert(egui::TextStyle::Heading, semibold_font(18.0));
+    style.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
     ctx.set_style(style);
+}
+
+pub fn semibold_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("semibold".into()))
 }
 
 pub fn load_windows_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
-    // Load Segoe UI for crisp UI text and Yu Gothic / Meiryo fallback for Japanese Touhou titles.
-    let candidates = [
+    // Load Segoe UI + Segoe UI Semibold for crisp UI text, and Yu Gothic Medium / Noto Sans JP
+    // for smooth Japanese Touhou titles (avoiding Meiryo's thin/jagged strokes under ab_glyph).
+    let files = [
         ("segoe_ui", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
-        ("yu_gothic", r"C:\Windows\Fonts\YuGothM.ttc"),
+        ("segoe_sb", r"C:\Windows\Fonts\seguisb.ttf"),
+        ("yu_gothic_m", r"C:\Windows\Fonts\YuGothM.ttc"),
+        ("yu_gothic_b", r"C:\Windows\Fonts\YuGothB.ttc"),
+        ("noto_jp", r"C:\Windows\Fonts\NotoSansJP-VF.ttf"),
         ("segoe_sym", r"C:\Windows\Fonts\seguisym.ttf"),
-        ("msgothic", r"C:\Windows\Fonts\msgothic.ttc"),
+        ("meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
     ];
 
-    for (name, path) in candidates {
+    let mut loaded = std::collections::HashSet::new();
+    for (name, path) in files {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
                 .insert(name.to_string(), egui::FontData::from_owned(bytes).into());
-            if name == "segoe_ui" {
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, name.to_string());
-            } else {
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .push(name.to_string());
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Monospace)
-                    .or_default()
-                    .push(name.to_string());
-            }
+            loaded.insert(name);
+        }
+    }
+
+    // Proportional family: Segoe UI Regular -> Yu Gothic Medium -> Noto Sans JP -> Symbols -> Meiryo
+    let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
+    let prop_order = ["segoe_ui", "yu_gothic_m", "noto_jp", "segoe_sym", "meiryo"];
+    for (idx, name) in prop_order.iter().filter(|n| loaded.contains(*n)).enumerate() {
+        prop.insert(idx, (*name).to_string());
+    }
+
+    // Semibold family: Segoe UI Semibold -> Yu Gothic Bold/Medium -> Noto Sans JP -> Symbols
+    let mut sb_family = Vec::new();
+    for name in ["segoe_sb", "segoe_ui", "yu_gothic_b", "yu_gothic_m", "noto_jp", "segoe_sym", "meiryo"] {
+        if loaded.contains(name) {
+            sb_family.push(name.to_string());
+        }
+    }
+    if sb_family.is_empty() {
+        sb_family = prop.clone();
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("semibold".into()), sb_family);
+
+    // Monospace fallback for Japanese & symbols
+    let mono = fonts.families.entry(egui::FontFamily::Monospace).or_default();
+    for name in ["yu_gothic_m", "noto_jp", "segoe_sym", "meiryo"] {
+        if loaded.contains(name) {
+            mono.push(name.to_string());
         }
     }
 
@@ -345,6 +370,142 @@ pub fn paint_window_control_icon(
     }
 }
 
+/// Crisp vector UI icons (13x13 optical box) for consistent alignment across toolbars.
+pub fn paint_ui_icon(painter: &Painter, center: Pos2, kind: &str, color: Color32, active: bool) {
+    let c = Pos2::new(center.x.round(), center.y.round());
+    let stroke = Stroke::new(1.25, color);
+    match kind {
+        "sun" => {
+            painter.circle_filled(c, 2.7, color);
+            for i in 0..8 {
+                let a = (i as f32) * (TAU / 8.0);
+                let dir = Vec2::new(a.cos(), a.sin());
+                painter.line_segment([c + dir * 4.5, c + dir * 6.3], Stroke::new(1.2, color));
+            }
+        }
+        "moon" => {
+            let segs = 20;
+            let mut pts = Vec::with_capacity(segs + 1);
+            for i in 0..=segs {
+                let a = -0.35 + (i as f32 / segs as f32) * (PI * 1.38);
+                pts.push(c + Vec2::new(a.cos() * 5.2, a.sin() * 5.2));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+            let mut inner = Vec::with_capacity(16);
+            let offset = c + Vec2::new(2.2, -1.8);
+            for i in 0..=16 {
+                let a = 0.65 + (i as f32 / 16.0) * (PI * 0.92);
+                inner.push(offset + Vec2::new(a.cos() * 4.1, a.sin() * 4.1));
+            }
+            painter.add(egui::Shape::line(inner, stroke));
+        }
+        "gear" => {
+            // Single clean 6-tooth cog outline (no overlapping strokes) + crisp center hole
+            let mut pts = Vec::with_capacity(36);
+            let r_valley = 4.25_f32;
+            let r_tooth = 6.05_f32;
+            for i in 0..6 {
+                let a0 = (i as f32) * (TAU / 6.0) - PI * 0.5;
+                let profile = [
+                    (a0 - 0.30, r_valley),
+                    (a0 - 0.21, r_valley),
+                    (a0 - 0.13, r_tooth),
+                    (a0 + 0.13, r_tooth),
+                    (a0 + 0.21, r_valley),
+                    (a0 + 0.30, r_valley),
+                ];
+                for (a, r) in profile {
+                    pts.push(c + Vec2::new(a.cos() * r, a.sin() * r));
+                }
+            }
+            painter.add(egui::Shape::closed_line(pts, stroke));
+            painter.circle_stroke(c, 2.0, stroke);
+        }
+        "list" => {
+            for dy in [-3.5_f32, 0.0, 3.5] {
+                painter.line_segment(
+                    [Pos2::new(c.x - 5.5, c.y + dy), Pos2::new(c.x + 5.5, c.y + dy)],
+                    Stroke::new(1.3, color),
+                );
+            }
+        }
+        "grid" => {
+            for gx in [-3.2_f32, 3.2] {
+                for gy in [-3.2_f32, 3.2] {
+                    let sq = Rect::from_center_size(c + Vec2::new(gx, gy), Vec2::splat(4.4));
+                    painter.rect_stroke(sq, CornerRadius::same(1), Stroke::new(1.2, color), StrokeKind::Middle);
+                }
+            }
+        }
+        "sidebar" => {
+            let outer = Rect::from_center_size(c, Vec2::new(12.5, 10.5));
+            painter.rect_stroke(outer, CornerRadius::same(2), Stroke::new(1.3, color), StrokeKind::Middle);
+            let div_x = (outer.right() - 4.4).round();
+            if active {
+                let pane = Rect::from_min_max(
+                    Pos2::new(div_x, outer.top() + 1.0),
+                    Pos2::new(outer.right() - 1.0, outer.bottom() - 1.0),
+                );
+                painter.rect_filled(pane, CornerRadius::same(1), color.gamma_multiply(0.55));
+            }
+            painter.line_segment(
+                [Pos2::new(div_x, outer.top()), Pos2::new(div_x, outer.bottom())],
+                Stroke::new(1.25, color),
+            );
+        }
+        "chevron_down" => {
+            painter.line_segment(
+                [Pos2::new(c.x - 3.5, c.y - 1.4), Pos2::new(c.x, c.y + 2.0)],
+                Stroke::new(1.3, color),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x + 3.5, c.y - 1.4)],
+                Stroke::new(1.3, color),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Paints an optically centered 5-pointed star (filled or crisp outline).
+pub fn paint_star_icon(painter: &Painter, center: Pos2, radius: f32, filled: bool, color: Color32) {
+    // Shift down slightly so the star's visual bounding box is dead-center inside circles/squares
+    let c = Pos2::new(center.x, center.y + radius * 0.08);
+    let inner_r = radius * 0.43;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let a = -PI * 0.5 + (i as f32) * (PI / 5.0);
+        let r = if i % 2 == 0 { radius } else { inner_r };
+        pts.push(c + Vec2::new(a.cos() * r, a.sin() * r));
+    }
+
+    if filled {
+        let mut mesh = Mesh::default();
+        mesh.vertices.push(Vertex { pos: c, uv: Pos2::ZERO, color });
+        for &pt in &pts {
+            mesh.vertices.push(Vertex { pos: pt, uv: Pos2::ZERO, color });
+        }
+        for i in 0..10u32 {
+            mesh.indices.extend_from_slice(&[0, 1 + i, 1 + ((i + 1) % 10)]);
+        }
+        painter.add(mesh);
+    } else {
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.25, color)));
+    }
+}
+
+/// Paints a crisp, optically centered right-pointing Play triangle.
+pub fn paint_play_triangle(painter: &Painter, center: Pos2, half_h: f32, color: Color32) {
+    let left_x = center.x - half_h * 0.65;
+    let right_x = center.x + half_h * 0.95;
+    let pts = vec![
+        Pos2::new(left_x, center.y - half_h),
+        Pos2::new(right_x, center.y),
+        Pos2::new(left_x, center.y + half_h),
+    ];
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
 /// Generates a cohesive light-blue / sakura-pink gradient pair per game entry.
 pub fn card_art_colors(shift: f32, is_dark: bool) -> (Color32, Color32) {
     let t = shift.clamp(0.0, 1.0);
@@ -491,60 +652,36 @@ pub fn paint_game_banner_art(
 
     let clip = painter.with_clip_rect(rect.shrink(1.0));
 
-    // Soft glowing orbs positioned safely inside the rounded corners
-    let orb_center = Pos2::new(rect.right() - 40.0, rect.center().y);
-    clip.circle_filled(
-        orb_center,
-        rect.height() * 0.42,
-        Color32::WHITE.gamma_multiply(if p.is_dark { 0.10 } else { 0.28 }),
-    );
-    clip.circle_filled(
-        Pos2::new(rect.left() + 44.0, rect.bottom() - rect.height() * 0.26),
-        rect.height() * 0.28,
-        p.pink_soft.gamma_multiply(if p.is_dark { 0.14 } else { 0.30 }),
-    );
-
-    // Decorative sakura blossom watermark
-    let rot = accent_shift * TAU + if is_hovered { time * 0.35 } else { 0.0 };
+    // Single subtle sakura watermark on the right for a calm, minimal look
+    let rot = accent_shift * TAU + if is_hovered { time * 0.25 } else { 0.0 };
     paint_sakura_blossom(
         &clip,
-        Pos2::new(rect.right() - 36.0, rect.center().y + 3.0),
-        (rect.height() * 0.31).min(26.0),
+        Pos2::new(rect.right() - 32.0, rect.center().y + 2.0),
+        (rect.height() * 0.28).min(22.0),
         rot,
-        Color32::WHITE.gamma_multiply(if p.is_dark { 0.18 } else { 0.46 }),
-        p.pink.gamma_multiply(0.55),
-    );
-
-    // Tiny companion butterfly
-    paint_butterfly(
-        &clip,
-        Pos2::new(rect.right() - 68.0, rect.top() + 24.0),
-        8.5,
-        -0.4,
-        (time * 2.8 + accent_shift * 9.0).sin(),
-        Color32::WHITE.gamma_multiply(0.78),
-        p.pink.gamma_multiply(0.75),
+        Color32::WHITE.gamma_multiply(if p.is_dark { 0.10 } else { 0.28 }),
+        p.pink.gamma_multiply(0.32),
     );
 
     // Japanese title subtle subtitle
     clip.text(
-        Pos2::new(rect.left() + 14.0, rect.bottom() - 18.0),
+        Pos2::new(rect.left() + 14.0, (rect.bottom() - 16.0).round()),
         egui::Align2::LEFT_CENTER,
         jp_title,
-        FontId::proportional(12.5),
+        semibold_font(12.0),
         if p.is_dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 215)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
         } else {
-            Color32::from_rgba_unmultiplied(54, 42, 92, 205)
+            Color32::from_rgba_unmultiplied(54, 42, 92, 195)
         },
     );
 
-    // Big stylized TH code
+    // Crisp stylized TH code
     clip.text(
-        Pos2::new(rect.left() + 14.0, rect.top() + 30.0),
+        Pos2::new(rect.left() + 14.0, (rect.top() + 25.0).round()),
         egui::Align2::LEFT_CENTER,
         code,
-        FontId::proportional(24.0),
+        semibold_font(22.0),
         if p.is_dark {
             Color32::WHITE
         } else {
@@ -552,17 +689,17 @@ pub fn paint_game_banner_art(
         },
     );
 
-    // Crisp bottom shimmer divider (only when banner sits at top of a card)
+    // Soft hairline divider (only when banner sits at top of a card)
     if bottom_radius <= 0.1 {
         clip.line_segment(
             [Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)],
-            Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.55)),
+            Stroke::new(1.0, Color32::WHITE.gamma_multiply(if p.is_dark { 0.12 } else { 0.38 })),
         );
     } else {
         painter.rect_stroke(
             rect,
             CornerRadius::same(top_radius as u8),
-            Stroke::new(1.0, Color32::WHITE.gamma_multiply(if p.is_dark { 0.22 } else { 0.65 })),
+            Stroke::new(1.0, Color32::WHITE.gamma_multiply(if p.is_dark { 0.14 } else { 0.45 })),
             StrokeKind::Inside,
         );
     }
@@ -604,29 +741,29 @@ fn hash01(seed: u32) -> f32 {
 
 impl Default for SakuraField {
     fn default() -> Self {
-        let mut petals = Vec::with_capacity(34);
-        for i in 0..34u32 {
+        let mut petals = Vec::with_capacity(18);
+        for i in 0..18u32 {
             petals.push(Petal {
                 x: hash01(i * 11 + 1),
                 y: hash01(i * 11 + 2),
-                vx: 0.010 + hash01(i * 11 + 3) * 0.018,
-                vy: 0.024 + hash01(i * 11 + 4) * 0.032,
-                size: 5.5 + hash01(i * 11 + 5) * 6.5,
+                vx: 0.008 + hash01(i * 11 + 3) * 0.014,
+                vy: 0.018 + hash01(i * 11 + 4) * 0.024,
+                size: 4.8 + hash01(i * 11 + 5) * 5.0,
                 angle: hash01(i * 11 + 6) * TAU,
-                spin: (hash01(i * 11 + 7) - 0.5) * 1.4,
+                spin: (hash01(i * 11 + 7) - 0.5) * 1.1,
                 phase: hash01(i * 11 + 8) * TAU,
                 is_blue: i % 5 == 0,
             });
         }
 
-        let mut butterflies = Vec::with_capacity(6);
-        for i in 0..6u32 {
+        let mut butterflies = Vec::with_capacity(3);
+        for i in 0..3u32 {
             butterflies.push(Butterfly {
                 x: hash01(i * 17 + 201),
                 y: 0.12 + hash01(i * 17 + 202) * 0.78,
-                vx: if i % 2 == 0 { 0.018 } else { -0.016 } * (0.7 + hash01(i * 17 + 203) * 0.6),
-                vy: (hash01(i * 17 + 204) - 0.5) * 0.010,
-                size: 8.5 + hash01(i * 17 + 205) * 5.0,
+                vx: if i % 2 == 0 { 0.014 } else { -0.012 } * (0.7 + hash01(i * 17 + 203) * 0.5),
+                vy: (hash01(i * 17 + 204) - 0.5) * 0.008,
+                size: 7.5 + hash01(i * 17 + 205) * 4.0,
                 phase: hash01(i * 17 + 206) * TAU,
                 is_pink: i % 2 == 0,
             });
@@ -722,51 +859,51 @@ impl SakuraField {
     }
 }
 
-/// Paints soft ambient sky/blossom aura orbs on the launcher backdrop.
+/// Paints a calm, minimal Yuyuko gradient backdrop with soft ambient aura.
 pub fn paint_backdrop(painter: &Painter, rect: Rect, p: &Palette) {
     paint_vertical_gradient(painter, rect, p.bg_top, p.bg_mid, p.bg_bottom);
 
-    // Subtle dreamlike aura glows
+    // Whisper-soft ambient glows
     painter.circle_filled(
         Pos2::new(rect.left() + rect.width() * 0.14, rect.top() + rect.height() * 0.12),
-        rect.width().max(600.0) * 0.24,
+        rect.width().max(600.0) * 0.22,
         if p.is_dark {
-            Color32::from_rgba_unmultiplied(96, 186, 240, 28)
+            Color32::from_rgba_unmultiplied(96, 186, 240, 16)
         } else {
-            Color32::from_rgba_unmultiplied(134, 212, 252, 58)
+            Color32::from_rgba_unmultiplied(134, 212, 252, 34)
         },
     );
     painter.circle_filled(
         Pos2::new(rect.right() - rect.width() * 0.10, rect.bottom() - rect.height() * 0.16),
-        rect.width().max(600.0) * 0.28,
+        rect.width().max(600.0) * 0.25,
         if p.is_dark {
-            Color32::from_rgba_unmultiplied(242, 128, 186, 30)
+            Color32::from_rgba_unmultiplied(242, 128, 186, 18)
         } else {
-            Color32::from_rgba_unmultiplied(252, 178, 216, 62)
+            Color32::from_rgba_unmultiplied(252, 178, 216, 38)
         },
     );
 
-    // Soft top-left & bottom-right sakura branch watermark blossoms
+    // Faint corner sakura watermark
     let blossom_tint = if p.is_dark {
-        Color32::from_rgba_unmultiplied(255, 196, 224, 18)
+        Color32::from_rgba_unmultiplied(255, 196, 224, 10)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 92)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 52)
     };
     paint_sakura_blossom(
         painter,
         Pos2::new(rect.right() - 56.0, rect.top() + 86.0),
-        74.0,
+        68.0,
         0.4,
         blossom_tint,
-        p.pink_soft.gamma_multiply(0.35),
+        p.pink_soft.gamma_multiply(0.22),
     );
     paint_sakura_blossom(
         painter,
         Pos2::new(rect.left() + 68.0, rect.bottom() - 54.0),
-        88.0,
+        78.0,
         1.1,
         blossom_tint,
-        p.blue_soft.gamma_multiply(0.35),
+        p.blue_soft.gamma_multiply(0.22),
     );
 }
 
@@ -869,9 +1006,9 @@ pub fn build_window_icon() -> egui::IconData {
 
 /// Paints a rounded pill badge and returns its rect.
 pub fn draw_pill(painter: &Painter, text: &str, pos: Pos2, bg: Color32, fg: Color32, stroke: Option<Stroke>) -> Rect {
-    let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(11.0), fg);
+    let galley = painter.layout_no_wrap(text.to_string(), semibold_font(12.0), fg);
     let pad = Vec2::new(8.0, 3.0);
-    let rect = Rect::from_min_size(pos, galley.size() + pad * 2.0);
+    let rect = Rect::from_min_size(Pos2::new(pos.x.round(), pos.y.round()), galley.size() + pad * 2.0);
     painter.rect_filled(rect, CornerRadius::same(9), bg);
     if let Some(s) = stroke {
         painter.rect_stroke(rect, CornerRadius::same(9), s, StrokeKind::Inside);
