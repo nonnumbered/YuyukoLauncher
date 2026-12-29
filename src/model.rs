@@ -281,7 +281,7 @@ impl Default for LauncherConfig {
 impl LauncherConfig {
     pub fn config_path() -> PathBuf {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            let dir = PathBuf::from(appdata).join("YuyukoTouhouLauncher");
+            let dir = PathBuf::from(appdata).join("YuyukoLauncher");
             let _ = std::fs::create_dir_all(&dir);
             return dir.join("library.json");
         }
@@ -294,6 +294,18 @@ impl LauncherConfig {
             if let Ok(mut cfg) = serde_json::from_str::<LauncherConfig>(&raw) {
                 cfg.merge_missing_catalog_entries();
                 return cfg;
+            }
+        }
+        // Fallback to legacy config folder if present
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let legacy = PathBuf::from(appdata)
+                .join("YuyukoTouhouLauncher")
+                .join("library.json");
+            if let Ok(raw) = std::fs::read_to_string(&legacy) {
+                if let Ok(mut cfg) = serde_json::from_str::<LauncherConfig>(&raw) {
+                    cfg.merge_missing_catalog_entries();
+                    return cfg;
+                }
             }
         }
         Self::default()

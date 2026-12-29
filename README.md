@@ -27,7 +27,7 @@ A standalone Windows desktop Touhou Project game launcher written in Rust, theme
 ## Configuration Location
 Library data and settings are saved to:
 ```
-%APPDATA%\YuyukoTouhouLauncher\library.json
+%APPDATA%\YuyukoLauncher\library.json
 ```
 
 ## Building from Source
@@ -37,5 +37,5 @@ cargo build --release
 ```
 The compiled executable is placed at:
 ```
-target\release\yuyuko_touhou_launcher.exe
+target\release\yuyuko_launcher.exe
 ```
