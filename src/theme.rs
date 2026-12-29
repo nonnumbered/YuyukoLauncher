@@ -565,6 +565,52 @@ pub fn paint_ui_icon_rotated(
                 Stroke::new(1.3, color),
             );
         }
+        "plus" => {
+            let s = Stroke::new(1.55, color);
+            painter.line_segment([Pos2::new(c.x - 4.8, c.y), Pos2::new(c.x + 4.8, c.y)], s);
+            painter.line_segment([Pos2::new(c.x, c.y - 4.8), Pos2::new(c.x, c.y + 4.8)], s);
+        }
+        "check" => {
+            let s = Stroke::new(1.65, color);
+            painter.line_segment(
+                [Pos2::new(c.x - 3.8, c.y + 0.2), Pos2::new(c.x - 1.1, c.y + 3.0)],
+                s,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 1.1, c.y + 3.0), Pos2::new(c.x + 4.0, c.y - 2.8)],
+                s,
+            );
+        }
+        "folder" => {
+            let pts = vec![
+                Pos2::new(c.x - 5.5, c.y - 3.8),
+                Pos2::new(c.x - 1.6, c.y - 3.8),
+                Pos2::new(c.x - 0.3, c.y - 2.2),
+                Pos2::new(c.x + 5.5, c.y - 2.2),
+                Pos2::new(c.x + 5.5, c.y + 4.2),
+                Pos2::new(c.x - 5.5, c.y + 4.2),
+            ];
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(1.25, color)));
+        }
+        "scan" => {
+            // Crisp 4-corner viewfinder brackets + soft center dot
+            let s = Stroke::new(1.3, color);
+            let o = 5.2;
+            let l = 2.6;
+            // Top-left
+            painter.line_segment([Pos2::new(c.x - o, c.y - o + l), Pos2::new(c.x - o, c.y - o)], s);
+            painter.line_segment([Pos2::new(c.x - o, c.y - o), Pos2::new(c.x - o + l, c.y - o)], s);
+            // Top-right
+            painter.line_segment([Pos2::new(c.x + o - l, c.y - o), Pos2::new(c.x + o, c.y - o)], s);
+            painter.line_segment([Pos2::new(c.x + o, c.y - o), Pos2::new(c.x + o, c.y - o + l)], s);
+            // Bottom-left
+            painter.line_segment([Pos2::new(c.x - o, c.y + o - l), Pos2::new(c.x - o, c.y + o)], s);
+            painter.line_segment([Pos2::new(c.x - o, c.y + o), Pos2::new(c.x - o + l, c.y + o)], s);
+            // Bottom-right
+            painter.line_segment([Pos2::new(c.x + o - l, c.y + o), Pos2::new(c.x + o, c.y + o)], s);
+            painter.line_segment([Pos2::new(c.x + o, c.y + o), Pos2::new(c.x + o, c.y + o - l)], s);
+            painter.circle_filled(c, 1.5, color);
+        }
         _ => {}
     }
 }
@@ -936,6 +982,129 @@ pub fn paint_game_banner_art(
             StrokeKind::Inside,
         );
     }
+}
+
+/// Paints a miniature Yuyuko launcher preview swatch inside a Settings theme card.
+pub fn paint_theme_preview_art(
+    painter: &Painter,
+    rect: Rect,
+    variant: ThemeVariant,
+    hover_t: f32,
+    time: f32,
+) {
+    let vp = Palette::for_variant(variant);
+    let ht = hover_t.clamp(0.0, 1.0);
+
+    paint_rounded_gradient(
+        painter,
+        rect,
+        9.0,
+        9.0,
+        0.0,
+        0.0,
+        vp.bg_top,
+        vp.bg_mid,
+        vp.bg_bottom,
+        vp.bg_bottom,
+    );
+
+    let clip = painter.with_clip_rect(rect.shrink(0.5));
+
+    // Soft ambient sakura & sky glow
+    paint_radial_glow(
+        &clip,
+        Pos2::new(rect.right() - 18.0, rect.top() + 14.0),
+        34.0,
+        vp.pink.gamma_multiply(if vp.is_dark { 0.24 } else { 0.30 }),
+    );
+    paint_sakura_blossom(
+        &clip,
+        Pos2::new(rect.right() - 18.0, rect.top() + 18.0),
+        14.0 + ht * 1.6,
+        0.35 + ht * 0.45 + time * 0.08,
+        Color32::WHITE.gamma_multiply(if vp.is_dark { 0.16 } else { 0.42 }),
+        vp.pink.gamma_multiply(0.45),
+    );
+
+    // Subtle sun / moon emblem at top-left
+    let icon_pos = Pos2::new(rect.left() + 15.0, rect.top() + 14.0);
+    paint_ui_icon_rotated(
+        &clip,
+        icon_pos,
+        if vp.is_dark { "moon" } else { "sun" },
+        if vp.is_dark { vp.blue } else { vp.pink_deep },
+        false,
+        ht * 0.25,
+    );
+
+    // Miniature frosted launcher mockup cards along bottom half
+    let card_y = rect.top() + 26.0;
+    let card_h = (rect.bottom() - card_y - 7.0).max(16.0);
+    let left_card = Rect::from_min_size(Pos2::new(rect.left() + 10.0, card_y), Vec2::new(56.0, card_h));
+    let right_card = Rect::from_min_size(Pos2::new(left_card.right() + 6.0, card_y), Vec2::new(56.0, card_h));
+    let side_card = Rect::from_min_size(
+        Pos2::new(right_card.right() + 6.0, card_y),
+        Vec2::new((rect.right() - right_card.right() - 16.0).max(24.0), card_h),
+    );
+
+    for (idx, cr) in [left_card, right_card, side_card].into_iter().enumerate() {
+        clip.rect_filled(cr, CornerRadius::same(5), vp.card_fill);
+        let stripe_h = (cr.height() * 0.42).max(6.0);
+        let stripe = Rect::from_min_size(cr.min, Vec2::new(cr.width(), stripe_h));
+        let stripe_col = if idx == 0 {
+            vp.pink.gamma_multiply(0.75)
+        } else if idx == 1 {
+            vp.blue.gamma_multiply(0.75)
+        } else {
+            vp.panel_fill
+        };
+        if idx < 2 {
+            clip.rect_filled(
+                stripe,
+                CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 },
+                stripe_col,
+            );
+            // Tiny text bar line
+            clip.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(cr.left() + 5.0, stripe.bottom() + 4.0),
+                    Vec2::new((cr.width() * 0.56).max(12.0), 3.0),
+                ),
+                CornerRadius::same(2),
+                vp.text_primary.gamma_multiply(0.45),
+            );
+        } else {
+            // Miniature detail drawer preview
+            clip.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(cr.left() + 5.0, cr.top() + 5.0),
+                    Vec2::new((cr.width() - 10.0).max(8.0), 4.0),
+                ),
+                CornerRadius::same(2),
+                vp.text_primary.gamma_multiply(0.42),
+            );
+            clip.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(cr.left() + 5.0, cr.bottom() - 9.0),
+                    Vec2::new((cr.width() - 10.0).max(8.0), 5.0),
+                ),
+                CornerRadius::same(3),
+                vp.pink,
+            );
+        }
+        clip.rect_stroke(
+            cr,
+            CornerRadius::same(5),
+            Stroke::new(0.8, vp.card_stroke.gamma_multiply(0.65)),
+            StrokeKind::Inside,
+        );
+    }
+
+    // Subtle hairline separator at bottom of preview strip
+    clip.line_segment(
+        [Pos2::new(rect.left(), rect.bottom() - 0.5), Pos2::new(rect.right(), rect.bottom() - 0.5)],
+        Stroke::new(1.0, Color32::WHITE.gamma_multiply(if vp.is_dark { 0.10 } else { 0.45 })),
+    );
 }
 
 pub struct SakuraField {
