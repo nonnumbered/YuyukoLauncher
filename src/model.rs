@@ -333,9 +333,7 @@ impl Default for LauncherConfig {
 impl LauncherConfig {
     pub fn config_path() -> PathBuf {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            let dir = PathBuf::from(appdata).join("YuyukoLauncher");
-            let _ = std::fs::create_dir_all(&dir);
-            return dir.join("library.json");
+            return PathBuf::from(appdata).join("YuyukoLauncher").join("library.json");
         }
         PathBuf::from("yuyuko_launcher.json")
     }

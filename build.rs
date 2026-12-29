@@ -1,6 +1,8 @@
+use flate2::{write::ZlibEncoder, Compression};
 use std::env;
 use std::f32::consts::PI;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// Renders a crisp supersampled Yuyuko sakura + light-blue/pink rounded badge icon (RGBA).
@@ -113,7 +115,7 @@ fn render_icon_rgba(size: usize) -> Vec<u8> {
 fn encode_icon_dib(rgba: &[u8], size: usize) -> Vec<u8> {
     let w = size as u32;
     let h = size as u32;
-    let and_row_bytes = (((w + 31) / 32) * 4) as usize;
+    let and_row_bytes = (w.div_ceil(32) * 4) as usize;
     let xor_bytes = size * size * 4;
     let and_bytes = and_row_bytes * size;
     let mut buf = Vec::with_capacity(40 + xor_bytes + and_bytes);
@@ -155,6 +157,89 @@ fn encode_icon_dib(rgba: &[u8], size: usize) -> Vec<u8> {
     }
 
     buf
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let crc_start = out.len();
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let checksum = crc32(&out[crc_start..]);
+    out.extend_from_slice(&checksum.to_be_bytes());
+}
+
+#[inline]
+fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+    let a = a as i32;
+    let b = b as i32;
+    let c = c as i32;
+    let p = a + b - c;
+    let pa = (p - a).abs();
+    let pb = (p - b).abs();
+    let pc = (p - c).abs();
+    if pa <= pb && pa <= pc {
+        a as u8
+    } else if pb <= pc {
+        b as u8
+    } else {
+        c as u8
+    }
+}
+
+/// Encodes an RGBA image as a compact PNG (Paeth-filtered + max zlib compression) for modern Windows icons.
+fn encode_icon_png(rgba: &[u8], size: usize) -> Vec<u8> {
+    let row_bytes = size * 4;
+    let mut filtered = Vec::with_capacity((row_bytes + 1) * size);
+    for y in 0..size {
+        let row = &rgba[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y > 0 {
+            Some(&rgba[(y - 1) * row_bytes..y * row_bytes])
+        } else {
+            None
+        };
+        filtered.push(4); // PNG Filter Type 4: Paeth (best compression for smooth 2D gradients)
+        for x in 0..row_bytes {
+            let left = if x >= 4 { row[x - 4] } else { 0 };
+            let up = prev.map_or(0, |p| p[x]);
+            let up_left = if x >= 4 {
+                prev.map_or(0, |p| p[x - 4])
+            } else {
+                0
+            };
+            filtered.push(row[x].wrapping_sub(paeth_predictor(left, up, up_left)));
+        }
+    }
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&filtered)
+        .expect("zlib compression failed");
+    let compressed = encoder.finish().expect("zlib finish failed");
+
+    let mut png = Vec::with_capacity(64 + compressed.len());
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]); // PNG signature
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(size as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(size as u32).to_be_bytes());
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // color type: RGBA
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &compressed);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
 }
 
 fn write_ico(path: &PathBuf, images: &[(usize, Vec<u8>)]) {
@@ -202,7 +287,7 @@ fn push_res_entry(out: &mut Vec<u8>, res_type: u16, res_name: u16, data: &[u8]) 
     out.extend_from_slice(&0u32.to_le_bytes()); // Characteristics
     out.extend_from_slice(data);
     // Align to 4-byte boundary
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
@@ -250,7 +335,12 @@ fn main() {
         .iter()
         .map(|&s| {
             let rgba = render_icon_rgba(s);
-            (s, encode_icon_dib(&rgba, s))
+            let encoded = if s >= 64 {
+                encode_icon_png(&rgba, s)
+            } else {
+                encode_icon_dib(&rgba, s)
+            };
+            (s, encoded)
         })
         .collect();
 
@@ -267,4 +357,10 @@ fn main() {
     }
 
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
+
+    // Enable dead-code & identical-COMDAT folding in release builds on MSVC/lld-link
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo:rustc-link-arg-bins=/OPT:REF");
+        println!("cargo:rustc-link-arg-bins=/OPT:ICF");
+    }
 }

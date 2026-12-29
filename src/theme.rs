@@ -237,21 +237,31 @@ pub fn semibold_font(size: f32) -> FontId {
 }
 
 pub fn load_windows_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
+    let mut fonts = egui::FontDefinitions::empty();
 
-    // Load Segoe UI + Segoe UI Semibold (~1.9 MB) for crisp Latin UI text,
-    // and only the FIRST available Japanese font (~10-14 MB instead of loading 50+ MB of redundant CJK fonts).
-    let mut loaded = std::collections::HashSet::new();
+    // Load primary Latin UI font (Segoe UI, with safe Windows fallbacks) + Semibold,
+    // and only the FIRST available Japanese font (~10-14 MB instead of loading redundant CJK fonts).
+    let mut regular_font: Option<&'static str> = None;
     for (name, path) in [
         ("segoe_ui", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("segoe_sb", r"C:\Windows\Fonts\seguisb.ttf"),
+        ("arial", r"C:\Windows\Fonts\arial.ttf"),
+        ("tahoma", r"C:\Windows\Fonts\tahoma.ttf"),
     ] {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
                 .insert(name.to_string(), egui::FontData::from_owned(bytes).into());
-            loaded.insert(name);
+            regular_font = Some(name);
+            break;
         }
+    }
+
+    let mut semibold_loaded = false;
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
+        fonts
+            .font_data
+            .insert("segoe_sb".to_string(), egui::FontData::from_owned(bytes).into());
+        semibold_loaded = true;
     }
 
     let mut jp_font: Option<&'static str> = None;
@@ -259,34 +269,33 @@ pub fn load_windows_fonts(ctx: &egui::Context) {
         ("yu_gothic_m", r"C:\Windows\Fonts\YuGothM.ttc"),
         ("noto_jp", r"C:\Windows\Fonts\NotoSansJP-VF.ttf"),
         ("meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
+        ("ms_gothic", r"C:\Windows\Fonts\msgothic.ttc"),
     ] {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
                 .insert(name.to_string(), egui::FontData::from_owned(bytes).into());
-            loaded.insert(name);
             jp_font = Some(name);
             break;
         }
     }
 
     // Proportional family: Segoe UI Regular -> primary JP font
-    let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
-    let mut insert_idx = 0;
-    if loaded.contains("segoe_ui") {
-        prop.insert(insert_idx, "segoe_ui".to_string());
-        insert_idx += 1;
+    let mut prop = Vec::with_capacity(2);
+    if let Some(reg) = regular_font {
+        prop.push(reg.to_string());
     }
     if let Some(jp) = jp_font {
-        prop.insert(insert_idx, jp.to_string());
+        prop.push(jp.to_string());
     }
 
     // Semibold family: Segoe UI Semibold -> Segoe UI -> primary JP font
-    let mut sb_family = Vec::new();
-    for name in ["segoe_sb", "segoe_ui"] {
-        if loaded.contains(name) {
-            sb_family.push(name.to_string());
-        }
+    let mut sb_family = Vec::with_capacity(3);
+    if semibold_loaded {
+        sb_family.push("segoe_sb".to_string());
+    }
+    if let Some(reg) = regular_font {
+        sb_family.push(reg.to_string());
     }
     if let Some(jp) = jp_font {
         sb_family.push(jp.to_string());
@@ -294,18 +303,15 @@ pub fn load_windows_fonts(ctx: &egui::Context) {
     if sb_family.is_empty() {
         sb_family = prop.clone();
     }
+
+    // Monospace reuses the loaded proportional fonts (avoids loading an unused monospace TTF into RAM)
+    let mono = prop.clone();
+
+    fonts.families.insert(egui::FontFamily::Proportional, prop);
     fonts
         .families
         .insert(egui::FontFamily::Name("semibold".into()), sb_family);
-
-    // Monospace fallback for Japanese titles/paths
-    if let Some(jp) = jp_font {
-        fonts
-            .families
-            .entry(egui::FontFamily::Monospace)
-            .or_default()
-            .push(jp.to_string());
-    }
+    fonts.families.insert(egui::FontFamily::Monospace, mono);
 
     ctx.set_fonts(fonts);
 }
@@ -352,6 +358,72 @@ fn bilerp_color(rect: Rect, pos: Pos2, c_tl: Color32, c_tr: Color32, c_bl: Color
     lerp_color(top, bottom, ty)
 }
 
+// Precomputed quarter-arc unit circle points (cos, sin) for 0..=PI/2 (7 segments).
+const QUARTER_ARC_8: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (0.974_927_9, 0.222_520_9),
+    (0.900_968_9, 0.433_883_7),
+    (0.781_831_5, 0.623_489_8),
+    (0.623_489_8, 0.781_831_5),
+    (0.433_883_7, 0.900_968_9),
+    (0.222_520_9, 0.974_927_9),
+    (0.0, 1.0),
+];
+
+// Precomputed 24-segment unit circle for radial glows (zero per-frame trig).
+const UNIT_CIRCLE_24: [(f32, f32); 24] = {
+    use std::f32::consts::FRAC_1_SQRT_2;
+    [
+        (1.0, 0.0),
+        (0.965_925_8, 0.258_819),
+        (0.866_025_4, 0.5),
+        (FRAC_1_SQRT_2, FRAC_1_SQRT_2),
+        (0.5, 0.866_025_4),
+        (0.258_819, 0.965_925_8),
+        (0.0, 1.0),
+        (-0.258_819, 0.965_925_8),
+        (-0.5, 0.866_025_4),
+        (-FRAC_1_SQRT_2, FRAC_1_SQRT_2),
+        (-0.866_025_4, 0.5),
+        (-0.965_925_8, 0.258_819),
+        (-1.0, 0.0),
+        (-0.965_925_8, -0.258_819),
+        (-0.866_025_4, -0.5),
+        (-FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
+        (-0.5, -0.866_025_4),
+        (-0.258_819, -0.965_925_8),
+        (0.0, -1.0),
+        (0.258_819, -0.965_925_8),
+        (0.5, -0.866_025_4),
+        (FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
+        (0.866_025_4, -0.5),
+        (0.965_925_8, -0.258_819),
+    ]
+};
+
+// Precomputed 5-fold symmetry unit directions for sakura blossoms.
+const PETAL_DIRS_5: [(f32, f32); 5] = [
+    (1.0, 0.0),
+    (0.309_017, 0.951_056_5),
+    (-0.809_017, 0.587_785_3),
+    (-0.809_017, -0.587_785_3),
+    (0.309_017, -0.951_056_5),
+];
+
+// Precomputed 10-point star unit directions starting at -PI/2.
+const STAR_DIRS_10: [(f32, f32); 10] = [
+    (0.0, -1.0),
+    (0.587_785_3, -0.809_017),
+    (0.951_056_5, -0.309_017),
+    (0.951_056_5, 0.309_017),
+    (0.587_785_3, 0.809_017),
+    (0.0, 1.0),
+    (-0.587_785_3, 0.809_017),
+    (-0.951_056_5, 0.309_017),
+    (-0.951_056_5, -0.309_017),
+    (-0.587_785_3, -0.809_017),
+];
+
 /// Paints a rounded rectangle with a smooth bilinear corner gradient and zero sharp overhang.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_rounded_gradient(
@@ -372,36 +444,65 @@ pub fn paint_rounded_gradient(
     let r_se = r_se.clamp(0.0, max_r);
     let r_sw = r_sw.clamp(0.0, max_r);
 
-    let segs = 7usize;
-    let mut ring: Vec<Pos2> = Vec::with_capacity((segs + 1) * 4);
+    let mut ring = [Pos2::ZERO; 32];
+    let mut ring_len = 0usize;
 
-    let push_arc = |out: &mut Vec<Pos2>, center: Pos2, r: f32, start: f32, end: f32| {
-        if r <= 0.1 {
-            out.push(center);
-            return;
+    // Clockwise perimeter using precomputed quarter-arc table (zero trig & zero heap Vec)
+    let nw_c = Pos2::new(rect.left() + r_nw, rect.top() + r_nw);
+    if r_nw <= 0.1 {
+        ring[ring_len] = nw_c;
+        ring_len += 1;
+    } else {
+        for &(c, s) in &QUARTER_ARC_8 {
+            ring[ring_len] = Pos2::new(nw_c.x - c * r_nw, nw_c.y - s * r_nw);
+            ring_len += 1;
         }
-        for i in 0..=segs {
-            let t = i as f32 / segs as f32;
-            let a = start + (end - start) * t;
-            out.push(center + Vec2::new(a.cos() * r, a.sin() * r));
-        }
-    };
+    }
 
-    // Clockwise perimeter starting from top-left arc
-    push_arc(&mut ring, Pos2::new(rect.left() + r_nw, rect.top() + r_nw), r_nw, PI, PI * 1.5);
-    push_arc(&mut ring, Pos2::new(rect.right() - r_ne, rect.top() + r_ne), r_ne, PI * 1.5, TAU);
-    push_arc(&mut ring, Pos2::new(rect.right() - r_se, rect.bottom() - r_se), r_se, 0.0, PI * 0.5);
-    push_arc(&mut ring, Pos2::new(rect.left() + r_sw, rect.bottom() - r_sw), r_sw, PI * 0.5, PI);
+    let ne_c = Pos2::new(rect.right() - r_ne, rect.top() + r_ne);
+    if r_ne <= 0.1 {
+        ring[ring_len] = ne_c;
+        ring_len += 1;
+    } else {
+        for &(c, s) in &QUARTER_ARC_8 {
+            ring[ring_len] = Pos2::new(ne_c.x + s * r_ne, ne_c.y - c * r_ne);
+            ring_len += 1;
+        }
+    }
+
+    let se_c = Pos2::new(rect.right() - r_se, rect.bottom() - r_se);
+    if r_se <= 0.1 {
+        ring[ring_len] = se_c;
+        ring_len += 1;
+    } else {
+        for &(c, s) in &QUARTER_ARC_8 {
+            ring[ring_len] = Pos2::new(se_c.x + c * r_se, se_c.y + s * r_se);
+            ring_len += 1;
+        }
+    }
+
+    let sw_c = Pos2::new(rect.left() + r_sw, rect.bottom() - r_sw);
+    if r_sw <= 0.1 {
+        ring[ring_len] = sw_c;
+        ring_len += 1;
+    } else {
+        for &(c, s) in &QUARTER_ARC_8 {
+            ring[ring_len] = Pos2::new(sw_c.x - s * r_sw, sw_c.y + c * r_sw);
+            ring_len += 1;
+        }
+    }
 
     let center = rect.center();
     let mut mesh = Mesh::default();
+    mesh.vertices.reserve(ring_len + 1);
+    mesh.indices.reserve(ring_len * 3);
     mesh.vertices.push(Vertex {
         pos: center,
         uv: Pos2::ZERO,
         color: bilerp_color(rect, center, c_tl, c_tr, c_bl, c_br),
     });
 
-    for &pt in &ring {
+    for &pt in &ring[..ring_len] {
         mesh.vertices.push(Vertex {
             pos: pt,
             uv: Pos2::ZERO,
@@ -409,7 +510,7 @@ pub fn paint_rounded_gradient(
         });
     }
 
-    let n = ring.len() as u32;
+    let n = ring_len as u32;
     for i in 0..n {
         let next = (i + 1) % n;
         mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
@@ -646,26 +747,24 @@ pub fn paint_radial_glow(painter: &Painter, center: Pos2, radius: f32, center_co
     if radius <= 1.0 || center_color.a() == 0 {
         return;
     }
-    let segs = 24u32;
     let edge = Color32::from_rgba_unmultiplied(center_color.r(), center_color.g(), center_color.b(), 0);
     let mut mesh = Mesh::default();
-    mesh.vertices.reserve(segs as usize + 1);
-    mesh.indices.reserve(segs as usize * 3);
+    mesh.vertices.reserve(25);
+    mesh.indices.reserve(72);
     mesh.vertices.push(Vertex {
         pos: center,
         uv: Pos2::ZERO,
         color: center_color,
     });
-    for i in 0..segs {
-        let a = (i as f32 / segs as f32) * TAU;
+    for &(cx, sy) in &UNIT_CIRCLE_24 {
         mesh.vertices.push(Vertex {
-            pos: center + Vec2::new(a.cos() * radius, a.sin() * radius),
+            pos: Pos2::new(center.x + cx * radius, center.y + sy * radius),
             uv: Pos2::ZERO,
             color: edge,
         });
     }
-    for i in 0..segs {
-        let next = (i + 1) % segs;
+    for i in 0..24u32 {
+        let next = (i + 1) % 24;
         mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
     }
     painter.add(mesh);
@@ -676,24 +775,30 @@ pub fn paint_star_icon(painter: &Painter, center: Pos2, radius: f32, filled: boo
     // Shift down slightly so the star's visual bounding box is dead-center inside circles/squares
     let c = Pos2::new(center.x, center.y + radius * 0.08);
     let inner_r = radius * 0.43;
-    let mut pts = Vec::with_capacity(10);
-    for i in 0..10 {
-        let a = -PI * 0.5 + (i as f32) * (PI / 5.0);
-        let r = if i % 2 == 0 { radius } else { inner_r };
-        pts.push(c + Vec2::new(a.cos() * r, a.sin() * r));
-    }
 
     if filled {
         let mut mesh = Mesh::default();
+        mesh.vertices.reserve(11);
+        mesh.indices.reserve(30);
         mesh.vertices.push(Vertex { pos: c, uv: Pos2::ZERO, color });
-        for &pt in &pts {
-            mesh.vertices.push(Vertex { pos: pt, uv: Pos2::ZERO, color });
+        for (i, &(dx, dy)) in STAR_DIRS_10.iter().enumerate() {
+            let r = if i % 2 == 0 { radius } else { inner_r };
+            mesh.vertices.push(Vertex {
+                pos: Pos2::new(c.x + dx * r, c.y + dy * r),
+                uv: Pos2::ZERO,
+                color,
+            });
         }
         for i in 0..10u32 {
             mesh.indices.extend_from_slice(&[0, 1 + i, 1 + ((i + 1) % 10)]);
         }
         painter.add(mesh);
     } else {
+        let mut pts = Vec::with_capacity(10);
+        for (i, &(dx, dy)) in STAR_DIRS_10.iter().enumerate() {
+            let r = if i % 2 == 0 { radius } else { inner_r };
+            pts.push(Pos2::new(c.x + dx * r, c.y + dy * r));
+        }
         painter.add(egui::Shape::closed_line(pts, Stroke::new(1.25, color)));
     }
 }
@@ -762,9 +867,9 @@ pub fn paint_sakura_blossom(painter: &Painter, center: Pos2, radius: f32, rotati
     mesh.vertices.reserve(40);
     mesh.indices.reserve(105);
 
-    for i in 0..5 {
-        let angle = rotation + (i as f32) * (TAU / 5.0);
-        let dir = Vec2::new(angle.cos(), angle.sin());
+    let (rot_s, rot_c) = rotation.sin_cos();
+    for &(ux, uy) in &PETAL_DIRS_5 {
+        let dir = Vec2::new(ux * rot_c - uy * rot_s, ux * rot_s + uy * rot_c);
         let perp = Vec2::new(-dir.y, dir.x);
         let base_idx = mesh.vertices.len() as u32;
 
@@ -794,7 +899,51 @@ pub fn paint_sakura_blossom(painter: &Painter, center: Pos2, radius: f32, rotati
     painter.circle_filled(center, radius * 0.18, core);
 }
 
-/// Draws an ethereal Yuyuko ghost butterfly with animated wing flap.
+/// Appends an ethereal Yuyuko ghost butterfly (4 wings + body quad) into a batched mesh.
+fn append_butterfly_to_mesh(
+    mesh: &mut Mesh,
+    center: Pos2,
+    size: f32,
+    angle: f32,
+    flap: f32,
+    wing_fill: Color32,
+    rim: Color32,
+) {
+    let (sa, ca) = angle.sin_cos();
+    let dir = Vec2::new(ca, sa);
+    let side = Vec2::new(-dir.y, dir.x);
+    let wing_span = size * (0.45 + 0.55 * flap.abs());
+    let lower_fill = wing_fill.gamma_multiply(0.88);
+
+    for s in [-1.0_f32, 1.0_f32] {
+        // Upper wing triangle
+        let b = mesh.vertices.len() as u32;
+        mesh.vertices.push(Vertex { pos: center + dir * (size * 0.12), uv: Pos2::ZERO, color: wing_fill });
+        mesh.vertices.push(Vertex { pos: center + dir * (size * 0.72) + side * (s * wing_span * 1.05), uv: Pos2::ZERO, color: wing_fill });
+        mesh.vertices.push(Vertex { pos: center - dir * (size * 0.08) + side * (s * wing_span * 0.92), uv: Pos2::ZERO, color: wing_fill });
+        mesh.indices.extend_from_slice(&[b, b + 1, b + 2]);
+
+        // Lower wing triangle
+        let b2 = mesh.vertices.len() as u32;
+        mesh.vertices.push(Vertex { pos: center - dir * (size * 0.06), uv: Pos2::ZERO, color: lower_fill });
+        mesh.vertices.push(Vertex { pos: center - dir * (size * 0.12) + side * (s * wing_span * 0.72), uv: Pos2::ZERO, color: lower_fill });
+        mesh.vertices.push(Vertex { pos: center - dir * (size * 0.70) + side * (s * wing_span * 0.42), uv: Pos2::ZERO, color: lower_fill });
+        mesh.indices.extend_from_slice(&[b2, b2 + 1, b2 + 2]);
+    }
+
+    // Delicate body quad
+    let half_w = (size * 0.06).max(0.55);
+    let b3 = mesh.vertices.len() as u32;
+    let p0 = center - dir * (size * 0.42);
+    let p1 = center + dir * (size * 0.42);
+    mesh.vertices.push(Vertex { pos: p0 - side * half_w, uv: Pos2::ZERO, color: rim });
+    mesh.vertices.push(Vertex { pos: p0 + side * half_w, uv: Pos2::ZERO, color: rim });
+    mesh.vertices.push(Vertex { pos: p1 + side * half_w, uv: Pos2::ZERO, color: rim });
+    mesh.vertices.push(Vertex { pos: p1 - side * half_w, uv: Pos2::ZERO, color: rim });
+    mesh.indices.extend_from_slice(&[b3, b3 + 1, b3 + 2, b3, b3 + 2, b3 + 3]);
+}
+
+/// Draws an ethereal Yuyuko ghost butterfly with animated wing flap in a single mesh.
 pub fn paint_butterfly(
     painter: &Painter,
     center: Pos2,
@@ -804,35 +953,11 @@ pub fn paint_butterfly(
     wing_fill: Color32,
     rim: Color32,
 ) {
-    let dir = Vec2::new(angle.cos(), angle.sin());
-    let side = Vec2::new(-dir.y, dir.x);
-    let wing_span = size * (0.45 + 0.55 * flap.abs());
-
-    for s in [-1.0_f32, 1.0_f32] {
-        // Upper wing
-        let u1 = center + dir * (size * 0.12);
-        let u2 = center + dir * (size * 0.72) + side * (s * wing_span * 1.05);
-        let u3 = center - dir * (size * 0.08) + side * (s * wing_span * 0.92);
-        painter.add(egui::Shape::convex_polygon(
-            vec![u1, u2, u3],
-            wing_fill,
-            Stroke::new(0.8, rim),
-        ));
-        // Lower wing
-        let l1 = center - dir * (size * 0.06);
-        let l2 = center - dir * (size * 0.12) + side * (s * wing_span * 0.72);
-        let l3 = center - dir * (size * 0.70) + side * (s * wing_span * 0.42);
-        painter.add(egui::Shape::convex_polygon(
-            vec![l1, l2, l3],
-            wing_fill.gamma_multiply(0.88),
-            Stroke::new(0.6, rim),
-        ));
-    }
-    // Delicate body
-    painter.line_segment(
-        [center - dir * (size * 0.42), center + dir * (size * 0.42)],
-        Stroke::new((size * 0.11).max(1.0), rim),
-    );
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(16);
+    mesh.indices.reserve(18);
+    append_butterfly_to_mesh(&mut mesh, center, size, angle, flap, wing_fill, rim);
+    painter.add(mesh);
 }
 
 /// Draws the original Yuyuko-inspired header emblem (folding fan arc + sakura + butterfly).
@@ -1303,9 +1428,13 @@ impl SakuraField {
         self.last_cursor = cursor_pos;
 
         let breeze_decay = (-3.2 * dt).exp();
-        let mut petal_mesh = Mesh::default();
-        petal_mesh.vertices.reserve(self.petals.len() * 7);
-        petal_mesh.indices.reserve(self.petals.len() * 18);
+        let mut ambient_mesh = Mesh::default();
+        ambient_mesh
+            .vertices
+            .reserve(self.petals.len() * 7 + self.butterflies.len() * 16);
+        ambient_mesh
+            .indices
+            .reserve(self.petals.len() * 18 + self.butterflies.len() * 18);
 
         let blue_col = lerp_color(
             Color32::from_rgba_unmultiplied(136, 212, 252, 175),
@@ -1360,12 +1489,13 @@ impl SakuraField {
             let base_col = if petal.is_blue { blue_col } else { pink_col };
             let fill = base_col.gamma_multiply(0.65 + 0.35 * petal.depth);
 
-            let dir = Vec2::new(petal.angle.cos(), petal.angle.sin());
+            let (sa, ca) = petal.angle.sin_cos();
+            let dir = Vec2::new(ca, sa);
             let perp = Vec2::new(-dir.y, dir.x);
             // Smooth 3D flutter tumble along the petal's minor axis
             let flutter = 0.38 + 0.62 * (time * petal.tumble_speed + petal.phase).cos().abs();
             append_notched_petal_to_mesh(
-                &mut petal_mesh,
+                &mut ambient_mesh,
                 center,
                 dir,
                 perp,
@@ -1373,10 +1503,6 @@ impl SakuraField {
                 petal.size * flutter,
                 fill,
             );
-        }
-
-        if !petal_mesh.vertices.is_empty() {
-            painter.add(petal_mesh);
         }
 
         let pink_wing = lerp_color(
@@ -1412,7 +1538,11 @@ impl SakuraField {
             // Smooth butterfly flap curve with slight pause at top of wingbeat
             let flap = ((time * 4.8 + b.phase).sin() * 0.85 + 0.15 * (time * 9.6 + b.phase).sin()).clamp(-1.0, 1.0);
             let wing = if b.is_pink { pink_wing } else { blue_wing };
-            paint_butterfly(painter, center, b.size, heading, flap, wing, rim);
+            append_butterfly_to_mesh(&mut ambient_mesh, center, b.size, heading, flap, wing, rim);
+        }
+
+        if !ambient_mesh.vertices.is_empty() {
+            painter.add(ambient_mesh);
         }
     }
 }
@@ -1475,9 +1605,10 @@ pub fn paint_backdrop(painter: &Painter, rect: Rect, time: f32, p: &Palette) {
 pub fn build_window_icon() -> egui::IconData {
     let size = 64usize;
     let mut rgba = vec![0u8; size * size * 4];
-    let samples = 4usize;
+    let samples = 2usize;
     let inv_s = 1.0 / (samples as f32);
     let inv_n = 1.0 / ((samples * samples) as f32);
+    let inv_size = 1.0 / (size as f32);
 
     for y in 0..size {
         for x in 0..size {
@@ -1487,11 +1618,12 @@ pub fn build_window_icon() -> egui::IconData {
             let mut acc_a = 0.0_f32;
 
             for sy in 0..samples {
+                let v = ((y as f32 + (sy as f32 + 0.5) * inv_s) * inv_size) * 2.0 - 1.0;
+                let ay_p = v.abs().powf(2.6);
                 for sx in 0..samples {
-                    let u = ((x as f32 + (sx as f32 + 0.5) * inv_s) / size as f32) * 2.0 - 1.0;
-                    let v = ((y as f32 + (sy as f32 + 0.5) * inv_s) / size as f32) * 2.0 - 1.0;
+                    let u = ((x as f32 + (sx as f32 + 0.5) * inv_s) * inv_size) * 2.0 - 1.0;
 
-                    let rr = (u.abs().powf(2.6) + v.abs().powf(2.6)).powf(1.0 / 2.6);
+                    let rr = (u.abs().powf(2.6) + ay_p).powf(1.0 / 2.6);
                     if rr > 0.94 {
                         continue;
                     }
@@ -1515,32 +1647,32 @@ pub fn build_window_icon() -> egui::IconData {
                         r = 104.0 + (214.0 - 104.0) * gt;
                         g = 152.0 + (98.0 - 152.0) * gt;
                         b = 216.0 + (152.0 - 216.0) * gt;
-                    }
-
-                    let theta = v.atan2(u) + PI * 0.5;
-                    let petal_wave = (5.0 * theta).cos();
-                    let lobe = ((petal_wave + 1.0) * 0.5).clamp(0.0, 1.0).powf(0.52);
-                    let tip_notch = (1.0 - ((5.0 * theta).sin().abs() * 3.8).clamp(0.0, 1.0)) * 0.085;
-                    let petal_r = 0.24 + 0.44 * lobe - tip_notch * lobe.powf(2.0);
-
-                    if dist < petal_r && dist > 0.145 {
-                        let t_rad = ((dist - 0.145) / (petal_r - 0.145).max(0.01)).clamp(0.0, 1.0);
-                        r = 255.0;
-                        g = 216.0 + 34.0 * t_rad;
-                        b = 236.0 + 16.0 * t_rad;
                     } else if dist <= 0.145 {
                         let inner_glow = (1.0 - dist / 0.145).clamp(0.0, 1.0);
                         r = 236.0 + 19.0 * inner_glow;
                         g = 86.0 + 68.0 * inner_glow;
                         b = 154.0 + 44.0 * inner_glow;
-                    }
+                    } else if dist < 0.70 {
+                        let theta = v.atan2(u) + PI * 0.5;
+                        let (s5, c5) = (5.0 * theta).sin_cos();
+                        let lobe = ((c5 + 1.0) * 0.5).clamp(0.0, 1.0).powf(0.52);
+                        let tip_notch = (1.0 - (s5.abs() * 3.8).clamp(0.0, 1.0)) * 0.085;
+                        let petal_r = 0.24 + 0.44 * lobe - tip_notch * (lobe * lobe);
 
-                    if dist > 0.16 && dist < 0.27 {
-                        let s_wave = (5.0 * (theta + PI / 5.0)).cos();
-                        if s_wave > 0.94 && (dist - 0.215).abs() < 0.032 {
-                            r = 248.0;
-                            g = 128.0;
-                            b = 178.0;
+                        if dist < petal_r {
+                            let t_rad = ((dist - 0.145) / (petal_r - 0.145).max(0.01)).clamp(0.0, 1.0);
+                            r = 255.0;
+                            g = 216.0 + 34.0 * t_rad;
+                            b = 236.0 + 16.0 * t_rad;
+                        }
+
+                        if dist > 0.16 && dist < 0.27 && (dist - 0.215).abs() < 0.032 {
+                            let s_wave = (5.0 * (theta + PI / 5.0)).cos();
+                            if s_wave > 0.94 {
+                                r = 248.0;
+                                g = 128.0;
+                                b = 178.0;
+                            }
                         }
                     }
 

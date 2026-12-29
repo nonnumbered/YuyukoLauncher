@@ -43,6 +43,34 @@ struct CustomGameDraft {
     exe_exists: bool,
 }
 
+struct GameCache {
+    status: GamePathStatus,
+    search_haystack: String,
+    display_title: String,
+    grid_meta: String,
+    list_meta: String,
+    playtime_label: String,
+    tags_joined: String,
+}
+
+impl GameCache {
+    fn build(g: &GameEntry) -> Self {
+        Self {
+            status: g.probe_path_status(),
+            search_haystack: g.build_search_haystack(),
+            display_title: truncate_title(&g.title, 26),
+            grid_meta: format!("{} · {}", g.year, g.kind.label()),
+            list_meta: format!("{} · {} · {}", g.japanese_title, g.kind.label(), g.year),
+            playtime_label: if g.total_play_secs > 0 {
+                format_playtime(g.total_play_secs)
+            } else {
+                String::new()
+            },
+            tags_joined: g.tags.join("  ·  "),
+        }
+    }
+}
+
 pub struct YuyukoLauncherApp {
     config: LauncherConfig,
     sakura: SakuraField,
@@ -58,13 +86,14 @@ pub struct YuyukoLauncherApp {
     last_time: Instant,
     elapsed: f32,
 
-    // Performance caches (eliminates per-frame filesystem I/O & string allocations)
-    path_cache: HashMap<String, GamePathStatus>,
-    search_haystacks: HashMap<String, String>,
-    display_titles: HashMap<String, String>,
+    // Performance caches (flat Vec indexed parallel to `config.games`: zero per-frame hashing/cloning/formatting)
+    game_caches: Vec<GameCache>,
     filtered_indices: Vec<usize>,
     filtered_dirty: bool,
     ready_count: usize,
+    ready_label: String,
+    config_path_display: String,
+    config_path_short: String,
     last_path_probe: Instant,
     was_focused: bool,
 
@@ -101,6 +130,8 @@ impl YuyukoLauncherApp {
         apply_egui_style(&cc.egui_ctx, &palette);
 
         let now = Instant::now();
+        let config_path_display = LauncherConfig::config_path().display().to_string();
+        let config_path_short = shorten_path(&config_path_display, 58);
         let mut app = Self {
             config,
             sakura: SakuraField::default(),
@@ -119,12 +150,13 @@ impl YuyukoLauncherApp {
             toast: None,
             last_time: now,
             elapsed: 0.0,
-            path_cache: HashMap::new(),
-            search_haystacks: HashMap::new(),
-            display_titles: HashMap::new(),
+            game_caches: Vec::new(),
             filtered_indices: Vec::new(),
             filtered_dirty: true,
             ready_count: 0,
+            ready_label: String::new(),
+            config_path_display,
+            config_path_short,
             last_path_probe: now,
             was_focused: true,
             scan_rx: None,
@@ -148,52 +180,44 @@ impl YuyukoLauncherApp {
         app
     }
 
+    fn update_ready_summary(&mut self) {
+        self.ready_count = self.config.games.iter().filter(|g| g.is_configured()).count();
+        self.ready_label = format!("·  {}/{} ready", self.ready_count, self.config.games.len());
+    }
+
     fn rebuild_all_caches(&mut self) {
-        self.path_cache.clear();
-        self.search_haystacks.clear();
-        self.display_titles.clear();
-        let mut ready = 0usize;
+        self.game_caches.clear();
+        self.game_caches.reserve(self.config.games.len());
         for g in &self.config.games {
-            if g.is_configured() {
-                ready += 1;
-            }
-            self.path_cache.insert(g.id.clone(), g.probe_path_status());
-            self.search_haystacks.insert(g.id.clone(), g.build_search_haystack());
-            self.display_titles.insert(g.id.clone(), truncate_title(&g.title, 26));
+            self.game_caches.push(GameCache::build(g));
         }
-        self.ready_count = ready;
+        self.update_ready_summary();
         self.last_path_probe = Instant::now();
         self.filtered_dirty = true;
     }
 
     fn refresh_path_cache_all(&mut self) {
-        let mut ready = 0usize;
-        for g in &self.config.games {
-            if g.is_configured() {
-                ready += 1;
-            }
-            self.path_cache.insert(g.id.clone(), g.probe_path_status());
+        if self.game_caches.len() != self.config.games.len() {
+            self.rebuild_all_caches();
+            return;
         }
-        self.ready_count = ready;
+        for (cache, g) in self.game_caches.iter_mut().zip(self.config.games.iter()) {
+            cache.status = g.probe_path_status();
+        }
+        self.update_ready_summary();
         self.last_path_probe = Instant::now();
     }
 
     fn refresh_game_cache(&mut self, game_id: &str) {
-        if let Some(g) = self.config.games.iter().find(|g| g.id == game_id) {
-            self.path_cache.insert(g.id.clone(), g.probe_path_status());
-            self.search_haystacks.insert(g.id.clone(), g.build_search_haystack());
-            self.display_titles.insert(g.id.clone(), truncate_title(&g.title, 26));
-        } else {
-            self.path_cache.remove(game_id);
-            self.search_haystacks.remove(game_id);
-            self.display_titles.remove(game_id);
+        if self.game_caches.len() != self.config.games.len() {
+            self.rebuild_all_caches();
+            return;
         }
-        self.ready_count = self.config.games.iter().filter(|g| g.is_configured()).count();
+        if let Some(pos) = self.config.games.iter().position(|g| g.id == game_id) {
+            self.game_caches[pos] = GameCache::build(&self.config.games[pos]);
+        }
+        self.update_ready_summary();
         self.filtered_dirty = true;
-    }
-
-    fn cached_status(&self, game_id: &str) -> GamePathStatus {
-        self.path_cache.get(game_id).cloned().unwrap_or_default()
     }
 
     fn ensure_filtered_indices(&mut self) {
@@ -213,9 +237,9 @@ impl YuyukoLauncherApp {
             }
             if has_query {
                 let matched = self
-                    .search_haystacks
-                    .get(&g.id)
-                    .is_some_and(|h| h.contains(&q_lower));
+                    .game_caches
+                    .get(i)
+                    .is_some_and(|c| c.search_haystack.contains(&q_lower));
                 if !matched {
                     continue;
                 }
@@ -328,8 +352,17 @@ impl YuyukoLauncherApp {
         if !finished.is_empty() {
             for proc_info in finished {
                 let played_secs = proc_info.started_at.elapsed().as_secs();
-                if let Some(game) = self.config.games.iter_mut().find(|g| g.id == proc_info.game_id) {
-                    game.total_play_secs = game.total_play_secs.saturating_add(played_secs);
+                if let Some(pos) = self.config.games.iter().position(|g| g.id == proc_info.game_id) {
+                    self.config.games[pos].total_play_secs =
+                        self.config.games[pos].total_play_secs.saturating_add(played_secs);
+                    let total_secs = self.config.games[pos].total_play_secs;
+                    if let Some(cache) = self.game_caches.get_mut(pos) {
+                        cache.playtime_label = if total_secs > 0 {
+                            format_playtime(total_secs)
+                        } else {
+                            String::new()
+                        };
+                    }
                 }
                 self.push_toast(
                     format!(
@@ -472,8 +505,6 @@ impl YuyukoLauncherApp {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let bar_h = 46.0;
 
-        let total = self.config.games.len();
-        let ready = self.ready_count;
         let running_count = self.running.len();
         let is_scanning = self.scan_rx.is_some();
 
@@ -508,21 +539,17 @@ impl YuyukoLauncherApp {
 
                 let div2_x = (theme_left - 9.0).round();
 
-                let add_text_w = ui
+                let add_galley = ui
                     .painter()
-                    .layout_no_wrap("Add".to_string(), semibold_font(12.0), p.text_primary)
-                    .size()
-                    .x;
-                let add_w = (10.0 + 10.0 + 5.0 + add_text_w + 11.0).round();
+                    .layout_no_wrap("Add".to_string(), semibold_font(12.0), p.text_primary);
+                let add_w = (10.0 + 10.0 + 5.0 + add_galley.size().x + 11.0).round();
                 let add_left = (div2_x - 9.0 - add_w).round();
 
                 let scan_label = if is_scanning { "Scan…" } else { "Scan" };
-                let scan_text_w = ui
+                let scan_galley = ui
                     .painter()
-                    .layout_no_wrap(scan_label.to_string(), semibold_font(12.0), p.blue_deep)
-                    .size()
-                    .x;
-                let scan_w = (10.0 + 11.0 + 5.0 + scan_text_w + 11.0).round();
+                    .layout_no_wrap(scan_label.to_string(), semibold_font(12.0), p.blue_deep);
+                let scan_w = (10.0 + 11.0 + 5.0 + scan_galley.size().x + 11.0).round();
                 let scan_left = (add_left - 6.0 - scan_w).round();
 
                 // Seamless drag region across all open space in the top bar
@@ -563,7 +590,7 @@ impl YuyukoLauncherApp {
 
                 let ready_pos = Pos2::new(rect.left() + 154.0, cy);
                 let ready_galley = ui.painter().layout_no_wrap(
-                    format!("·  {ready}/{total} ready"),
+                    self.ready_label.clone(),
                     FontId::proportional(12.0),
                     p.text_muted,
                 );
@@ -639,11 +666,10 @@ impl YuyukoLauncherApp {
                 } else {
                     paint_ui_icon(ui.painter(), scan_icon_pos, "scan", p.blue_deep, false);
                 }
-                ui.painter().text(
-                    Pos2::new((scan_rect.left() + 26.0).round(), scan_rect.center().y.round()),
-                    Align2::LEFT_CENTER,
-                    scan_label,
-                    semibold_font(12.0),
+                let scan_text_y = (scan_rect.center().y - scan_galley.size().y * 0.5).round();
+                ui.painter().galley(
+                    Pos2::new((scan_rect.left() + 26.0).round(), scan_text_y),
+                    scan_galley,
                     p.blue_deep,
                 );
                 if scan_resp.clicked() && !is_scanning {
@@ -686,11 +712,10 @@ impl YuyukoLauncherApp {
                     lerp_color(p.text_secondary, p.pink_deep, add_ht),
                     false,
                 );
-                ui.painter().text(
-                    Pos2::new((add_rect.left() + 25.0).round(), add_rect.center().y.round()),
-                    Align2::LEFT_CENTER,
-                    "Add",
-                    semibold_font(12.0),
+                let add_text_y = (add_rect.center().y - add_galley.size().y * 0.5).round();
+                ui.painter().galley(
+                    Pos2::new((add_rect.left() + 25.0).round(), add_text_y),
+                    add_galley,
                     p.text_primary,
                 );
                 if add_resp.clicked() {
@@ -903,21 +928,17 @@ impl YuyukoLauncherApp {
         let ctrl_h = 30.0;
         let group_gap = 6.0;
 
-        // Pre-measure right-side modular controls so search adapts cleanly on narrow windows
-        let ready_text_w = ui
+        // Pre-measure right-side modular controls (reusing galleys to avoid duplicate text layout)
+        let ready_galley = ui
             .painter()
-            .layout_no_wrap("Ready".to_string(), semibold_font(12.0), p.text_secondary)
-            .size()
-            .x;
-        let ready_w = (10.0 + 7.0 + 6.0 + ready_text_w + 11.0).round();
+            .layout_no_wrap("Ready".to_string(), semibold_font(12.0), Color32::PLACEHOLDER);
+        let ready_w = (10.0 + 7.0 + 6.0 + ready_galley.size().x + 11.0).round();
 
         let sort_label = self.config.sort_mode.label();
-        let sort_text_w = ui
+        let sort_galley = ui
             .painter()
-            .layout_no_wrap(sort_label.to_string(), semibold_font(12.0), p.text_primary)
-            .size()
-            .x;
-        let sort_w = (11.0 + sort_text_w + 8.0 + 8.0 + 9.0).round();
+            .layout_no_wrap(sort_label.to_string(), semibold_font(12.0), p.text_primary);
+        let sort_w = (11.0 + sort_galley.size().x + 8.0 + 8.0 + 9.0).round();
 
         let view_w = 62.0;
         let det_w = 32.0;
@@ -945,9 +966,10 @@ impl YuyukoLauncherApp {
                     let galley = ui.painter().layout_no_wrap(
                         tab.label().to_string(),
                         semibold_font(12.0),
-                        if active { Color32::WHITE } else { p.text_secondary },
+                        Color32::PLACEHOLDER,
                     );
-                    let size = Vec2::new((galley.size().x + 22.0).round(), 28.0);
+                    let galley_size = galley.size();
+                    let size = Vec2::new((galley_size.x + 22.0).round(), 28.0);
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     let ht = self.anim_value(tab_id, if resp.hovered() && !active { 1.0 } else { 0.0 }, 16.0, dt);
 
@@ -962,11 +984,12 @@ impl YuyukoLauncherApp {
                     } else {
                         lerp_color(p.text_secondary, p.text_primary, ht)
                     };
-                    ui.painter().text(
-                        Pos2::new(rect.center().x.round(), rect.center().y.round()),
-                        Align2::CENTER_CENTER,
-                        tab.label(),
-                        semibold_font(12.0),
+                    ui.painter().galley(
+                        Pos2::new(
+                            (rect.center().x - galley_size.x * 0.5).round(),
+                            (rect.center().y - galley_size.y * 0.5).round(),
+                        ),
+                        galley,
                         fg,
                     );
                     if active {
@@ -1122,16 +1145,18 @@ impl YuyukoLauncherApp {
                         3.2,
                         dot_col,
                     );
-                    ui.painter().text(
-                        Pos2::new((ready_rect.left() + 23.0).round(), ready_rect.center().y.round()),
-                        Align2::LEFT_CENTER,
-                        "Ready",
-                        semibold_font(12.0),
-                        lerp_color(
-                            lerp_color(p.text_secondary, p.text_primary, ready_ht),
-                            p.ready_green,
-                            ready_at,
+                    let ready_fg = lerp_color(
+                        lerp_color(p.text_secondary, p.text_primary, ready_ht),
+                        p.ready_green,
+                        ready_at,
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            (ready_rect.left() + 23.0).round(),
+                            (ready_rect.center().y - ready_galley.size().y * 0.5).round(),
                         ),
+                        ready_galley,
+                        ready_fg,
                     );
                     if ready_resp.clicked() {
                         self.config.hide_unconfigured = !self.config.hide_unconfigured;
@@ -1168,11 +1193,12 @@ impl YuyukoLauncherApp {
                         Stroke::new(1.0, lerp_color(base_stroke, hot_stroke, sort_ht)),
                         StrokeKind::Inside,
                     );
-                    ui.painter().text(
-                        Pos2::new((sort_rect.left() + 11.0).round(), sort_rect.center().y.round()),
-                        Align2::LEFT_CENTER,
-                        sort_label,
-                        semibold_font(12.0),
+                    ui.painter().galley(
+                        Pos2::new(
+                            (sort_rect.left() + 11.0).round(),
+                            (sort_rect.center().y - sort_galley.size().y * 0.5).round(),
+                        ),
+                        sort_galley,
                         p.text_primary,
                     );
                     paint_ui_icon(
@@ -1409,33 +1435,26 @@ impl YuyukoLauncherApp {
                                 continue;
                             }
 
-                            let game_id = self.config.games[idx].id.clone();
-                            let is_selected = self.config.selected_game_id.as_deref() == Some(game_id.as_str());
-                            let is_running = self.is_running(&game_id);
+                            let is_selected = self.config.selected_game_id.as_deref()
+                                == Some(self.config.games[idx].id.as_str());
+                            let is_running = self.is_running(&self.config.games[idx].id);
                             let hovered = ui.rect_contains_pointer(rect);
                             if hovered {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
 
-                            // Smooth spring animations for hover lift & selection accent
-                            let hover_t = self.anim_value(
-                                egui::Id::new(("card_hover", &game_id)),
-                                if hovered { 1.0 } else { 0.0 },
-                                15.0,
-                                dt,
-                            );
-                            let select_t = self.anim_value(
-                                egui::Id::new(("card_select", &game_id)),
-                                if is_selected { 1.0 } else { 0.0 },
-                                14.0,
-                                dt,
-                            );
+                            // Smooth spring animations for hover lift & selection accent (zero String clone!)
+                            let hover_id = egui::Id::new(("card_hover", self.config.games[idx].id.as_str()));
+                            let select_id = egui::Id::new(("card_select", self.config.games[idx].id.as_str()));
+                            let hover_t = self.anim_value(hover_id, if hovered { 1.0 } else { 0.0 }, 15.0, dt);
+                            let select_t = self.anim_value(select_id, if is_selected { 1.0 } else { 0.0 }, 14.0, dt);
 
                             let lift_y = -3.5 * ease_out_cubic(hover_t);
                             let draw_rect = rect.translate(Vec2::new(0.0, lift_y));
 
-                            let status = self.cached_status(&game_id);
                             let game = &self.config.games[idx];
+                            let cache = &self.game_caches[idx];
+                            let exe_exists = cache.status.exe_exists;
                             let is_configured = game.is_configured();
 
                             // Soft depth shadow expanding smoothly as card lifts
@@ -1518,15 +1537,10 @@ impl YuyukoLauncherApp {
                                 Pos2::new(body_left, banner_rect.bottom() + 2.0),
                                 Vec2::new(body_w, 64.0),
                             ));
-                            let title_display = self
-                                .display_titles
-                                .get(&game.id)
-                                .map(String::as_str)
-                                .unwrap_or(&game.title);
                             body_clip.text(
                                 Pos2::new(body_left.round(), (banner_rect.bottom() + 12.0).round()),
                                 Align2::LEFT_TOP,
-                                title_display,
+                                &cache.display_title,
                                 semibold_font(14.0),
                                 p.text_primary,
                             );
@@ -1534,7 +1548,7 @@ impl YuyukoLauncherApp {
                             let meta_y = (draw_rect.bottom() - 28.0).round();
                             let dot_col = if is_running {
                                 p.running_gold
-                            } else if status.exe_exists {
+                            } else if exe_exists {
                                 p.ready_green
                             } else if is_configured {
                                 p.missing_rose
@@ -1552,7 +1566,7 @@ impl YuyukoLauncherApp {
                             body_clip.text(
                                 Pos2::new((body_left + 12.0).round(), meta_y),
                                 Align2::LEFT_TOP,
-                                format!("{} · {}", game.year, game.kind.label()),
+                                &cache.grid_meta,
                                 FontId::proportional(12.0),
                                 p.text_muted,
                             );
@@ -1623,12 +1637,12 @@ impl YuyukoLauncherApp {
                                     }
                                 }
                             }
-                            if game.total_play_secs > 0 && pill_t < 0.92 {
+                            if !cache.playtime_label.is_empty() && pill_t < 0.92 {
                                 let time_alpha = (1.0 - pill_t) * 0.8;
                                 body_clip.text(
                                     Pos2::new((draw_rect.right() - 13.0).round(), meta_y),
                                     Align2::RIGHT_TOP,
-                                    format_playtime(game.total_play_secs),
+                                    &cache.playtime_label,
                                     FontId::proportional(12.0),
                                     p.text_muted.gamma_multiply(time_alpha),
                                 );
@@ -1718,31 +1732,24 @@ impl YuyukoLauncherApp {
                 continue;
             }
 
-            let game_id = self.config.games[idx].id.clone();
-            let is_selected = self.config.selected_game_id.as_deref() == Some(game_id.as_str());
-            let is_running = self.is_running(&game_id);
+            let is_selected = self.config.selected_game_id.as_deref()
+                == Some(self.config.games[idx].id.as_str());
+            let is_running = self.is_running(&self.config.games[idx].id);
             let hovered = ui.rect_contains_pointer(rect);
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
-            let hover_t = self.anim_value(
-                egui::Id::new(("list_hover", &game_id)),
-                if hovered { 1.0 } else { 0.0 },
-                16.0,
-                dt,
-            );
-            let select_t = self.anim_value(
-                egui::Id::new(("list_select", &game_id)),
-                if is_selected { 1.0 } else { 0.0 },
-                14.0,
-                dt,
-            );
+            let hover_id = egui::Id::new(("list_hover", self.config.games[idx].id.as_str()));
+            let select_id = egui::Id::new(("list_select", self.config.games[idx].id.as_str()));
+            let hover_t = self.anim_value(hover_id, if hovered { 1.0 } else { 0.0 }, 16.0, dt);
+            let select_t = self.anim_value(select_id, if is_selected { 1.0 } else { 0.0 }, 14.0, dt);
 
             let nudge_x = 2.5 * hover_t;
             let draw_rect = rect.translate(Vec2::new(nudge_x, 0.0));
-            let status = self.cached_status(&game_id);
             let game = &self.config.games[idx];
+            let cache = &self.game_caches[idx];
+            let exe_exists = cache.status.exe_exists;
             let is_configured = game.is_configured();
 
             let row_fill = lerp_color(
@@ -1772,7 +1779,7 @@ impl YuyukoLauncherApp {
             let text_left = pill_r.right() + 12.0;
             let dot_col = if is_running {
                 p.running_gold
-            } else if status.exe_exists {
+            } else if exe_exists {
                 p.ready_green
             } else if is_configured {
                 p.missing_rose
@@ -1797,7 +1804,7 @@ impl YuyukoLauncherApp {
             ui.painter().text(
                 Pos2::new((text_left + 13.0).round(), (draw_rect.top() + 30.0).round()),
                 Align2::LEFT_TOP,
-                format!("{} · {} · {}", game.japanese_title, game.kind.label(), game.year),
+                &cache.list_meta,
                 semibold_font(11.5),
                 p.text_muted,
             );
@@ -1867,11 +1874,11 @@ impl YuyukoLauncherApp {
                 }
             }
 
-            if game.total_play_secs > 0 {
+            if !cache.playtime_label.is_empty() {
                 ui.painter().text(
                     Pos2::new((btn_rect.left() - 12.0).round(), draw_rect.center().y.round()),
                     Align2::RIGHT_CENTER,
-                    format_playtime(game.total_play_secs),
+                    &cache.playtime_label,
                     FontId::proportional(12.0),
                     p.text_muted,
                 );
@@ -1903,15 +1910,14 @@ impl YuyukoLauncherApp {
     }
 
     fn render_detail_drawer(&mut self, ui: &mut egui::Ui, p: &Palette, dt: f32) {
-        let Some(selected_id) = self.config.selected_game_id.clone() else {
+        let Some(selected_id_ref) = self.config.selected_game_id.as_deref() else {
             return;
         };
-        let Some(pos) = self.config.games.iter().position(|g| g.id == selected_id) else {
+        let Some(pos) = self.config.games.iter().position(|g| g.id == selected_id_ref) else {
             return;
         };
 
-        let status = self.cached_status(&selected_id);
-        let is_running = self.is_running(&selected_id);
+        let is_running = self.is_running(&self.config.games[pos].id);
         let enter_ease = ease_out_cubic(self.detail_enter_t);
 
         let mut immediate_dirty = false;
@@ -1946,6 +1952,8 @@ impl YuyukoLauncherApp {
                 let mut fav_hovered = false;
 
                 let g = &mut self.config.games[pos];
+                let cache = &self.game_caches[pos];
+                let status = &cache.status;
 
                 // Compact cover header with subtle shimmer on game switch
                 let avail_w = (ui.available_width() - 2.0).max(160.0);
@@ -1999,11 +2007,11 @@ impl YuyukoLauncherApp {
                 ui.add_space(8.0);
                 ui.label(RichText::new(&g.description).size(13.0).color(p.text_secondary));
 
-                // Quiet text tags instead of bordered chips
-                if !g.tags.is_empty() {
+                // Quiet text tags instead of bordered chips (pre-joined in cache!)
+                if !cache.tags_joined.is_empty() {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(g.tags.join("  ·  "))
+                        RichText::new(&cache.tags_joined)
                             .size(12.0)
                             .color(p.pink_deep.gamma_multiply(0.8)),
                     );
@@ -2021,7 +2029,7 @@ impl YuyukoLauncherApp {
                     let base_fill = if g.is_configured() { p.pink } else { p.blue };
                     let hot_fill = if g.is_configured() { p.pink_deep } else { p.blue_deep };
                     let play_fill = lerp_color(base_fill, hot_fill, play_ht_prev);
-                    let lift_rect = play_rect.translate(Vec2::new(0.0, -1.0 * play_ht_prev));
+                    let lift_rect = play_rect.translate(Vec2::new(0.0, -play_ht_prev));
                     ui.painter().rect_filled(lift_rect, CornerRadius::same(10), play_fill);
                     let pcy = lift_rect.center().y.round();
                     if g.is_configured() {
@@ -2253,7 +2261,8 @@ impl YuyukoLauncherApp {
             self.sakura.spawn_burst(origin, 8, p.pink, p.pink_soft);
         }
         if browse_main {
-            self.browse_exe_for_game(&selected_id);
+            let id = self.config.games[pos].id.clone();
+            self.browse_exe_for_game(&id);
         }
         if browse_custom {
             if let Some(path) = rfd::FileDialog::new()
@@ -2281,19 +2290,24 @@ impl YuyukoLauncherApp {
             }
         }
         if let Some((mode, origin)) = launch_mode {
-            self.trigger_launch(&selected_id, mode, origin, p);
+            let id = self.config.games[pos].id.clone();
+            self.trigger_launch(&id, mode, origin, p);
         }
         if delete_custom {
             self.config.games.remove(pos);
+            self.game_caches.remove(pos);
             self.config.selected_game_id = self.config.games.first().map(|g| g.id.clone());
-            self.refresh_game_cache(&selected_id);
+            self.update_ready_summary();
+            self.filtered_dirty = true;
             self.save_config_now();
             self.push_toast("Removed custom game from library.", false);
         } else if immediate_dirty {
-            self.refresh_game_cache(&selected_id);
+            let id = self.config.games[pos].id.clone();
+            self.refresh_game_cache(&id);
             self.save_config_now();
         } else if text_dirty {
-            self.refresh_game_cache(&selected_id);
+            let id = self.config.games[pos].id.clone();
+            self.refresh_game_cache(&id);
             self.schedule_save();
         }
     }
@@ -2889,7 +2903,6 @@ impl YuyukoLauncherApp {
         let is_scanning = self.scan_rx.is_some();
         let ready = self.ready_count;
         let total = self.config.games.len();
-        let cfg_path_str = LauncherConfig::config_path().display().to_string();
 
         egui::Area::new(egui::Id::new("settings_modal_area"))
             .order(egui::Order::Foreground)
@@ -3281,8 +3294,8 @@ impl YuyukoLauncherApp {
                                         draw_readonly_path_box(
                                             ui,
                                             card_inner_w,
-                                            &shorten_path(&cfg_path_str, 58),
-                                            Some(&cfg_path_str),
+                                            &self.config_path_short,
+                                            Some(&self.config_path_display),
                                             true,
                                             p,
                                         );
@@ -4223,7 +4236,7 @@ fn draw_modal_button(
     let ht = anim_spring(anims, animating, id, if hovered { 1.0 } else { 0.0 }, 16.0, dt);
 
     let lift_y = if kind == ModalBtnKind::Primary && enabled {
-        -1.0 * ht
+        -ht
     } else {
         0.0
     };
