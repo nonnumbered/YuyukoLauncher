@@ -145,11 +145,61 @@ pub struct GameEntry {
     pub is_custom: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GamePathStatus {
+    pub exe_exists: bool,
+    pub has_custom_exe: bool,
+    pub game_dir: Option<PathBuf>,
+}
+
 impl GameEntry {
     pub fn is_configured(&self) -> bool {
         self.exe_path
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty())
+    }
+
+    pub fn probe_path_status(&self) -> GamePathStatus {
+        let exe_exists = self.exe_exists();
+        let game_dir = self.game_dir();
+        let has_custom_exe = self.effective_custom_exe().is_some();
+        GamePathStatus {
+            exe_exists,
+            has_custom_exe,
+            game_dir,
+        }
+    }
+
+    pub fn build_search_haystack(&self) -> String {
+        let mut s = String::with_capacity(
+            self.code.len()
+                + self.title.len()
+                + self.subtitle.len()
+                + self.japanese_title.len()
+                + self.description.len()
+                + self.notes.len()
+                + 32,
+        );
+        s.push_str(&self.code.to_lowercase());
+        s.push(' ');
+        s.push_str(&self.title.to_lowercase());
+        s.push(' ');
+        s.push_str(&self.subtitle.to_lowercase());
+        s.push(' ');
+        s.push_str(&self.japanese_title.to_lowercase());
+        s.push(' ');
+        s.push_str(&self.description.to_lowercase());
+        s.push(' ');
+        s.push_str(&self.year.to_string());
+        for t in &self.tags {
+            s.push(' ');
+            s.push_str(&t.to_lowercase());
+        }
+        if !self.notes.is_empty() {
+            s.push(' ');
+            s.push_str(&self.notes.to_lowercase());
+        }
+        s
     }
 
     pub fn exe_exists(&self) -> bool {
@@ -159,6 +209,7 @@ impl GameEntry {
             .is_some_and(|p| PathBuf::from(p).is_file())
     }
 
+    #[allow(dead_code)]
     pub fn has_custom_exe(&self) -> bool {
         self.custom_exe_path
             .as_deref()
@@ -204,6 +255,7 @@ impl GameEntry {
         }
     }
 
+    #[allow(dead_code)]
     pub fn matches_query(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
@@ -318,6 +370,13 @@ impl LauncherConfig {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
+        let tmp_path = path.with_extension("json.tmp");
+        if std::fs::write(&tmp_path, &json).is_ok() {
+            if std::fs::rename(&tmp_path, &path).is_ok() {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(&tmp_path);
+        }
         std::fs::write(&path, json).map_err(|e| format!("Failed to save config: {e}"))
     }
 
@@ -369,5 +428,39 @@ pub fn format_relative_time(unix: Option<u64>) -> String {
         format!("{}d ago", diff / 86_400)
     } else {
         format!("{}mo ago", diff / (86_400 * 30))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_haystack_matches_all_fields() {
+        let catalog = crate::catalog::default_catalog();
+        let pcb = catalog.iter().find(|g| g.id == "th07").expect("th07 present");
+        let haystack = pcb.build_search_haystack();
+        assert!(haystack.contains("th07"));
+        assert!(haystack.contains("perfect cherry blossom"));
+        assert!(haystack.contains("東方妖々夢"));
+        assert!(haystack.contains("yuyuko"));
+        assert!(haystack.contains("2003"));
+    }
+
+    #[test]
+    fn format_playtime_handles_edges() {
+        assert_eq!(format_playtime(0), "0m");
+        assert_eq!(format_playtime(45), "<1m");
+        assert_eq!(format_playtime(600), "10m");
+        assert_eq!(format_playtime(3665), "1h 01m");
+    }
+
+    #[test]
+    fn default_config_roundtrips_json() {
+        let cfg = LauncherConfig::default();
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let parsed: LauncherConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.games.len(), cfg.games.len());
+        assert_eq!(parsed.theme, cfg.theme);
     }
 }

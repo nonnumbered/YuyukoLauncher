@@ -159,39 +159,74 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
 }
 
-pub fn scan_directory_for_games(root: &Path, games: &mut [GameEntry]) -> ScanSummary {
+#[derive(Debug, Clone)]
+pub struct ScanTarget {
+    pub id: String,
+    pub code: String,
+    pub exe_hints: Vec<String>,
+    pub is_custom: bool,
+}
+
+impl From<&GameEntry> for ScanTarget {
+    fn from(g: &GameEntry) -> Self {
+        Self {
+            id: g.id.clone(),
+            code: g.code.clone(),
+            exe_hints: g.exe_hints.clone(),
+            is_custom: g.is_custom,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScanMatch {
+    pub game_id: String,
+    pub exe_path: String,
+    pub custom_exe_path: Option<String>,
+    pub vpatch_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AsyncScanResult {
+    pub folder: PathBuf,
+    pub exes_scanned: usize,
+    pub matches: Vec<ScanMatch>,
+}
+
+pub fn compute_scan_matches(root: &Path, targets: &[ScanTarget]) -> AsyncScanResult {
     let mut files = Vec::new();
     collect_executables(root, 0, 5, &mut files);
 
-    let mut matched = 0usize;
-    let mut updated = 0usize;
+    // Precompute lowercase file names once instead of repeating per target & hint
+    let indexed_files: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .filter_map(|p| {
+            let fname = p.file_name()?.to_str()?.to_lowercase();
+            Some((p, fname))
+        })
+        .collect();
 
-    for game in games.iter_mut() {
-        if game.is_custom {
+    let mut matches = Vec::new();
+
+    for target in targets {
+        if target.is_custom {
             continue;
         }
-        let mut found: Option<PathBuf> = None;
+        let mut found: Option<&PathBuf> = None;
 
-        for hint in &game.exe_hints {
+        for hint in &target.exe_hints {
             let hint_lower = hint.to_lowercase();
-            if let Some(path) = files.iter().find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.to_lowercase() == hint_lower)
-            }) {
-                found = Some(path.clone());
+            if let Some((path, _)) = indexed_files.iter().find(|(_, fl)| *fl == hint_lower) {
+                found = Some(path);
                 break;
             }
         }
 
-        // Secondary fallback: match folder name containing exact code (e.g. "TH07") + non-custom exe
+        // Secondary fallback: match executable stem equal to exact code (e.g. "th07" or "th07e")
         if found.is_none() {
-            let code_lower = game.code.to_lowercase().replace('.', "");
-            if let Some(path) = files.iter().find(|p| {
-                let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
-                    return false;
-                };
-                let fl = fname.to_lowercase();
+            let code_lower = target.code.to_lowercase().replace('.', "");
+            let code_e = format!("{code_lower}e");
+            if let Some((path, _)) = indexed_files.iter().find(|(_, fl)| {
                 if fl == "custom.exe"
                     || fl == "vpatch.exe"
                     || fl.contains("unins")
@@ -202,27 +237,60 @@ pub fn scan_directory_for_games(root: &Path, games: &mut [GameEntry]) -> ScanSum
                     return false;
                 }
                 let stem = fl.trim_end_matches(".exe");
-                stem == code_lower || stem == format!("{code_lower}e")
+                stem == code_lower || stem == code_e
             }) {
-                found = Some(path.clone());
+                found = Some(path);
             }
         }
 
         if let Some(path) = found {
-            let path_str = path.to_string_lossy().to_string();
-            let already_same = game.exe_path.as_deref() == Some(path_str.as_str());
+            let mut custom_exe_path = None;
+            let mut vpatch_path = None;
+            if let Some(dir) = path.parent() {
+                let custom = dir.join("custom.exe");
+                if custom.is_file() {
+                    custom_exe_path = Some(custom.to_string_lossy().to_string());
+                }
+                let vpatch = dir.join("vpatch.exe");
+                if vpatch.is_file() {
+                    vpatch_path = Some(vpatch.to_string_lossy().to_string());
+                }
+            }
+            matches.push(ScanMatch {
+                game_id: target.id.clone(),
+                exe_path: path.to_string_lossy().to_string(),
+                custom_exe_path,
+                vpatch_path,
+            });
+        }
+    }
+
+    AsyncScanResult {
+        folder: root.to_path_buf(),
+        exes_scanned: indexed_files.len(),
+        matches,
+    }
+}
+
+pub fn apply_scan_matches(
+    games: &mut [GameEntry],
+    exes_scanned: usize,
+    matches: Vec<ScanMatch>,
+) -> ScanSummary {
+    let mut matched = 0usize;
+    let mut updated = 0usize;
+
+    for m in matches {
+        if let Some(game) = games.iter_mut().find(|g| g.id == m.game_id) {
+            let already_same = game.exe_path.as_deref() == Some(m.exe_path.as_str());
             if !already_same {
                 let was_empty = !game.is_configured();
-                game.exe_path = Some(path_str);
-                if let Some(dir) = path.parent() {
-                    let custom = dir.join("custom.exe");
-                    if custom.is_file() {
-                        game.custom_exe_path = Some(custom.to_string_lossy().to_string());
-                    }
-                    let vpatch = dir.join("vpatch.exe");
-                    if vpatch.is_file() {
-                        game.vpatch_path = Some(vpatch.to_string_lossy().to_string());
-                    }
+                game.exe_path = Some(m.exe_path);
+                if m.custom_exe_path.is_some() {
+                    game.custom_exe_path = m.custom_exe_path;
+                }
+                if m.vpatch_path.is_some() {
+                    game.vpatch_path = m.vpatch_path;
                 }
                 if was_empty {
                     matched += 1;
@@ -234,10 +302,17 @@ pub fn scan_directory_for_games(root: &Path, games: &mut [GameEntry]) -> ScanSum
     }
 
     ScanSummary {
-        exes_scanned: files.len(),
+        exes_scanned,
         newly_linked: matched,
         updated,
     }
+}
+
+#[allow(dead_code)]
+pub fn scan_directory_for_games(root: &Path, games: &mut [GameEntry]) -> ScanSummary {
+    let targets: Vec<ScanTarget> = games.iter().map(ScanTarget::from).collect();
+    let res = compute_scan_matches(root, &targets);
+    apply_scan_matches(games, res.exes_scanned, res.matches)
 }
 
 pub struct ScanSummary {
@@ -254,20 +329,33 @@ fn collect_executables(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec
         return;
     };
     for entry in read_dir.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.is_dir() {
+        if file_type.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with('.')
+                    || name.starts_with('$')
+                    || name.eq_ignore_ascii_case("node_modules")
+                    || name.eq_ignore_ascii_case("System Volume Information")
+                {
+                    continue;
+                }
+            }
             collect_executables(&path, depth + 1, max_depth, out);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        } else if file_type.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         {
             out.push(path);
         }
     }
 }
 
-fn split_args(raw: &str) -> Vec<String> {
+pub(crate) fn split_args(raw: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
@@ -286,4 +374,53 @@ fn split_args(raw: &str) -> Vec<String> {
         args.push(current);
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_args_handles_quotes_and_spaces() {
+        assert_eq!(
+            split_args("-window --dir \"C:\\Touhou Games\\TH07\" -fps"),
+            vec!["-window", "--dir", "C:\\Touhou Games\\TH07", "-fps"]
+        );
+        assert!(split_args("   ").is_empty());
+    }
+
+    #[test]
+    fn async_scan_finds_games_and_siblings() {
+        let tmp = std::env::temp_dir().join(format!("yuyuko_scan_test_{}", std::process::id()));
+        let th07_dir = tmp.join("Touhou 07");
+        let hidden_dir = tmp.join(".git");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&th07_dir).unwrap();
+        std::fs::create_dir_all(&hidden_dir).unwrap();
+
+        std::fs::write(th07_dir.join("th07.exe"), b"").unwrap();
+        std::fs::write(th07_dir.join("custom.exe"), b"").unwrap();
+        std::fs::write(th07_dir.join("vpatch.exe"), b"").unwrap();
+        // Should be skipped because it's inside `.git`
+        std::fs::write(hidden_dir.join("th06.exe"), b"").unwrap();
+
+        let mut games = crate::catalog::default_catalog();
+        let targets: Vec<ScanTarget> = games.iter().map(ScanTarget::from).collect();
+        let res = compute_scan_matches(&tmp, &targets);
+        assert_eq!(res.exes_scanned, 3);
+        assert_eq!(res.matches.len(), 1);
+        assert_eq!(res.matches[0].game_id, "th07");
+        assert!(res.matches[0].custom_exe_path.is_some());
+        assert!(res.matches[0].vpatch_path.is_some());
+
+        let summary = apply_scan_matches(&mut games, res.exes_scanned, res.matches);
+        assert_eq!(summary.newly_linked, 1);
+        assert_eq!(summary.updated, 0);
+
+        let th07 = games.iter().find(|g| g.id == "th07").unwrap();
+        assert!(th07.probe_path_status().exe_exists);
+        assert!(th07.probe_path_status().has_custom_exe);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
