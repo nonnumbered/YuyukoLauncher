@@ -14,10 +14,9 @@ use crate::theme::{
     paint_yuyuko_crest, semibold_font, Palette, SakuraField,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect,
-    ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, IdMap, Layout, Margin, Pos2,
+    Rect, ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -49,24 +48,44 @@ struct GameCache {
     display_title: String,
     grid_meta: String,
     list_meta: String,
+    drawer_subtitle: String,
     playtime_label: String,
     tags_joined: String,
+    exe_short: String,
+    custom_exe_short: String,
+    vpatch_short: String,
 }
 
 impl GameCache {
     fn build(g: &GameEntry) -> Self {
+        let exe_raw = g.exe_path.as_deref().unwrap_or("Not configured");
+        let has_custom = g
+            .custom_exe_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let custom_raw = g.custom_exe_path.as_deref().unwrap_or("Auto-detect");
+        let has_vpatch = g
+            .vpatch_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let vpatch_raw = g.vpatch_path.as_deref().unwrap_or("Auto-detect");
+
         Self {
             status: g.probe_path_status(),
             search_haystack: g.build_search_haystack(),
             display_title: truncate_title(&g.title, 26),
             grid_meta: format!("{} · {}", g.year, g.kind.label()),
             list_meta: format!("{} · {} · {}", g.japanese_title, g.kind.label(), g.year),
+            drawer_subtitle: format!("· {} · {}", g.subtitle, g.year),
             playtime_label: if g.total_play_secs > 0 {
                 format_playtime(g.total_play_secs)
             } else {
                 String::new()
             },
             tags_joined: g.tags.join("  ·  "),
+            exe_short: shorten_path(exe_raw, 32),
+            custom_exe_short: shorten_path(custom_raw, if has_custom { 18 } else { 22 }),
+            vpatch_short: shorten_path(vpatch_raw, if has_vpatch { 18 } else { 22 }),
         }
     }
 }
@@ -96,12 +115,17 @@ pub struct YuyukoLauncherApp {
     config_path_short: String,
     last_path_probe: Instant,
     was_focused: bool,
+    cached_stats_game: Option<String>,
+    cached_stats_line: String,
+    cached_stats_at: Instant,
 
     // Async folder scanning & debounced persistence
     scan_rx: Option<mpsc::Receiver<AsyncScanResult>>,
     pending_save_at: Option<Instant>,
 
     // Smooth UI animation states
+    launch_t: f32,
+    launch_burst_spawned: bool,
     theme_t: f32,
     last_styled_theme_t: f32,
     drawer_t: f32,
@@ -113,21 +137,21 @@ pub struct YuyukoLauncherApp {
     tab_pill_init: bool,
     gear_angle: f32,
     theme_icon_spin: f32,
-    hover_anims: HashMap<egui::Id, f32>,
+    hover_anims: IdMap<f32>,
     frame_animating: bool,
     focus_search_requested: bool,
 }
 
 impl YuyukoLauncherApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(egui_ctx: &egui::Context) -> Self {
         let config = LauncherConfig::load();
-        crate::theme::load_windows_fonts(&cc.egui_ctx);
+        crate::theme::load_windows_fonts(egui_ctx);
         let initial_theme_t = match config.theme {
             ThemeVariant::Hakugyokurou => 0.0,
             ThemeVariant::SaigyouTwilight => 1.0,
         };
         let palette = Palette::blended(initial_theme_t);
-        apply_egui_style(&cc.egui_ctx, &palette);
+        apply_egui_style(egui_ctx, &palette);
 
         let now = Instant::now();
         let config_path_display = LauncherConfig::config_path().display().to_string();
@@ -159,12 +183,17 @@ impl YuyukoLauncherApp {
             config_path_short,
             last_path_probe: now,
             was_focused: true,
+            cached_stats_game: None,
+            cached_stats_line: String::new(),
+            cached_stats_at: now,
             scan_rx: None,
             pending_save_at: None,
+            launch_t: 0.0,
+            launch_burst_spawned: false,
             theme_t: initial_theme_t,
             last_styled_theme_t: initial_theme_t,
-            drawer_t: 1.0,
-            detail_enter_t: 1.0,
+            drawer_t: 0.0,
+            detail_enter_t: 0.0,
             modal_veil_t: 0.0,
             modal_enter_t: 1.0,
             tab_pill_left: 0.0,
@@ -172,8 +201,8 @@ impl YuyukoLauncherApp {
             tab_pill_init: false,
             gear_angle: 0.0,
             theme_icon_spin: 0.0,
-            hover_anims: HashMap::with_capacity(64),
-            frame_animating: false,
+            hover_anims: IdMap::with_capacity_and_hasher(64, Default::default()),
+            frame_animating: true,
             focus_search_requested: false,
         };
         app.rebuild_all_caches();
@@ -373,6 +402,7 @@ impl YuyukoLauncherApp {
                     false,
                 );
             }
+            self.cached_stats_game = None;
             self.filtered_dirty = true;
             self.save_config_now();
         }
@@ -439,6 +469,7 @@ impl YuyukoLauncherApp {
                         game.last_played_unix = Some(now_unix());
                     }
                     self.running.push(proc_info);
+                    self.cached_stats_game = None;
                     self.filtered_dirty = true;
                     self.save_config_now();
                     self.push_toast(format!("Launching {}...", entry.title), false);
@@ -1449,7 +1480,15 @@ impl YuyukoLauncherApp {
                             let hover_t = self.anim_value(hover_id, if hovered { 1.0 } else { 0.0 }, 15.0, dt);
                             let select_t = self.anim_value(select_id, if is_selected { 1.0 } else { 0.0 }, 14.0, dt);
 
-                            let lift_y = -3.5 * ease_out_cubic(hover_t);
+                            let enter_y = if self.launch_t < 0.998 {
+                                let card_t = ((self.launch_t * 1.42)
+                                    - (pos_in_filtered.min(11) as f32) * 0.038)
+                                    .clamp(0.0, 1.0);
+                                (1.0 - ease_out_cubic(card_t)) * 14.0
+                            } else {
+                                0.0
+                            };
+                            let lift_y = -3.5 * ease_out_cubic(hover_t) + enter_y;
                             let draw_rect = rect.translate(Vec2::new(0.0, lift_y));
 
                             let game = &self.config.games[idx];
@@ -1745,8 +1784,15 @@ impl YuyukoLauncherApp {
             let hover_t = self.anim_value(hover_id, if hovered { 1.0 } else { 0.0 }, 16.0, dt);
             let select_t = self.anim_value(select_id, if is_selected { 1.0 } else { 0.0 }, 14.0, dt);
 
+            let enter_y = if self.launch_t < 0.998 {
+                let row_t = ((self.launch_t * 1.45) - (pos_in_filtered.min(11) as f32) * 0.032)
+                    .clamp(0.0, 1.0);
+                (1.0 - ease_out_cubic(row_t)) * 12.0
+            } else {
+                0.0
+            };
             let nudge_x = 2.5 * hover_t;
-            let draw_rect = rect.translate(Vec2::new(nudge_x, 0.0));
+            let draw_rect = rect.translate(Vec2::new(nudge_x, enter_y));
             let game = &self.config.games[idx];
             let cache = &self.game_caches[idx];
             let exe_exists = cache.status.exe_exists;
@@ -1998,7 +2044,7 @@ impl YuyukoLauncherApp {
                     }
                     ui.label(RichText::new(status_text).font(semibold_font(12.0)).color(status_color));
                     ui.label(
-                        RichText::new(format!("· {} · {}", g.subtitle, g.year))
+                        RichText::new(&cache.drawer_subtitle)
                             .size(12.0)
                             .color(p.text_muted),
                     );
@@ -2120,136 +2166,606 @@ impl YuyukoLauncherApp {
                     });
                 }
 
-                // Compact inline play stats
+                // Compact inline play stats (cached to avoid per-frame formatting & clock syscalls)
                 ui.add_space(12.0);
-                let launch_word = if g.play_count == 1 { "launch" } else { "launches" };
-                let stats_line = if g.play_count > 0 || g.total_play_secs > 0 {
-                    format!(
-                        "{} played  ·  {} {}  ·  {}",
-                        format_playtime(g.total_play_secs),
-                        g.play_count,
-                        launch_word,
-                        format_relative_time(g.last_played_unix),
-                    )
-                } else {
-                    "Not played yet".to_string()
-                };
-                ui.label(RichText::new(stats_line).size(12.0).color(p.text_muted));
-
-                ui.add_space(10.0);
-                // Collapsible Options & Notes
-                egui::CollapsingHeader::new(
-                    RichText::new("Options & Notes")
-                        .font(semibold_font(12.0))
-                        .color(p.text_secondary),
-                )
-                .id_salt(("game_options", &g.id))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(4.0);
-                    let exe_label = shorten_path(g.exe_path.as_deref().unwrap_or("Not configured"), 30);
-                    let exe_configured = g.is_configured();
-                    ui.label(RichText::new("Executable").size(12.0).color(p.text_muted));
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&exe_label)
-                                .size(12.0)
-                                .color(if status.exe_exists { p.text_primary } else { p.missing_rose }),
-                        );
-                        if ui.small_button("Browse").clicked() {
-                            browse_main = true;
-                        }
-                        if exe_configured && ui.small_button("Clear").clicked() {
-                            g.exe_path = None;
-                            immediate_dirty = true;
-                        }
-                    });
-
-                    ui.add_space(4.0);
-                    if ui.checkbox(&mut g.use_vpatch, "Prefer vpatch.exe").changed() {
-                        immediate_dirty = true;
-                    }
-                    if ui.checkbox(&mut g.use_thcrap, "Launch via thcrap").changed() {
-                        immediate_dirty = true;
-                    }
-
-                    ui.add_space(4.0);
-                    if ui.small_button(if self.edit_mode { "Hide Advanced" } else { "Advanced Paths" }).clicked() {
-                        self.edit_mode = !self.edit_mode;
-                    }
-
-                    if self.edit_mode {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("custom.exe").size(12.0).color(p.text_muted));
-                        ui.horizontal(|ui| {
-                            let c_label = g.custom_exe_path.as_deref().unwrap_or("Auto-detect");
-                            ui.label(RichText::new(shorten_path(c_label, 26)).size(12.0));
-                            if ui.small_button("Browse").clicked() {
-                                browse_custom = true;
-                            }
-                        });
-
-                        ui.label(RichText::new("vpatch.exe").size(12.0).color(p.text_muted));
-                        ui.horizontal(|ui| {
-                            let v_label = g.vpatch_path.as_deref().unwrap_or("Auto-detect");
-                            ui.label(RichText::new(shorten_path(v_label, 26)).size(12.0));
-                            if ui.small_button("Browse").clicked() {
-                                browse_vpatch = true;
-                            }
-                        });
-
-                        ui.label(RichText::new("Launch Arguments").size(12.0).color(p.text_muted));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut g.launch_args)
-                                    .hint_text("e.g. -window")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
-                            text_dirty = true;
-                        }
-
-                        ui.label(RichText::new("thcrap Game ID").size(12.0).color(p.text_muted));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut g.thcrap_game_id)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
-                            text_dirty = true;
-                        }
-                    }
-
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Notes").size(12.0).color(p.text_muted));
-                    if ui
-                        .add(
-                            egui::TextEdit::multiline(&mut g.notes)
-                                .hint_text("High score goals, favorite shot types...")
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
+                let stats_stale = self.cached_stats_game.as_deref() != Some(g.id.as_str())
+                    || self.cached_stats_at.elapsed() >= Duration::from_secs(30);
+                if stats_stale {
+                    let launch_word = if g.play_count == 1 { "launch" } else { "launches" };
+                    self.cached_stats_line = if g.play_count > 0 || g.total_play_secs > 0 {
+                        format!(
+                            "{} played  ·  {} {}  ·  {}",
+                            format_playtime(g.total_play_secs),
+                            g.play_count,
+                            launch_word,
+                            format_relative_time(g.last_played_unix),
                         )
-                        .changed()
-                    {
-                        text_dirty = true;
-                    }
+                    } else {
+                        "Not played yet".to_string()
+                    };
+                    self.cached_stats_game = Some(g.id.clone());
+                    self.cached_stats_at = Instant::now();
+                }
+                ui.label(RichText::new(&self.cached_stats_line).size(12.0).color(p.text_muted));
 
-                    if g.is_custom {
-                        ui.add_space(6.0);
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Remove Custom Game").color(p.missing_rose))
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            delete_custom = true;
-                        }
-                    }
-                });
+                ui.add_space(12.0);
+                // Custom collapsible Options & Notes matching the rest of the Yuyuko UI
+                let opt_open_id = egui::Id::new(("game_options_open", g.id.as_str()));
+                let mut options_open = ui.data(|d| d.get_temp::<bool>(opt_open_id).unwrap_or(false));
+                let has_notes = !g.notes.trim().is_empty();
+
+                let (hdr_rect, hdr_resp) =
+                    ui.allocate_exact_size(Vec2::new(avail_w, 30.0), Sense::click());
+                if hdr_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if hdr_resp.clicked() {
+                    options_open = !options_open;
+                    ui.data_mut(|d| d.insert_temp(opt_open_id, options_open));
+                }
+                let hdr_ht = anim_spring(
+                    &mut self.hover_anims,
+                    &mut self.frame_animating,
+                    opt_open_id.with("hov"),
+                    if hdr_resp.hovered() { 1.0 } else { 0.0 },
+                    16.0,
+                    dt,
+                );
+                let hdr_ot = anim_spring(
+                    &mut self.hover_anims,
+                    &mut self.frame_animating,
+                    opt_open_id.with("open"),
+                    if options_open { 1.0 } else { 0.0 },
+                    15.0,
+                    dt,
+                );
+
+                let hdr_rest_fill = lerp_color(
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 130),
+                    Color32::from_rgba_unmultiplied(50, 60, 102, 135),
+                    p.twilight_t,
+                );
+                let hdr_hot_fill = lerp_color(
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 220),
+                    Color32::from_rgba_unmultiplied(64, 76, 124, 210),
+                    p.twilight_t,
+                );
+                let hdr_fill = lerp_color(hdr_rest_fill, hdr_hot_fill, hdr_ht.max(hdr_ot * 0.55));
+                let hdr_stroke = lerp_color(
+                    p.card_stroke.gamma_multiply(lerp_f32(0.38, 0.58, hdr_ot)),
+                    p.pink.gamma_multiply(0.72),
+                    hdr_ht,
+                );
+                ui.painter().rect_filled(hdr_rect, CornerRadius::same(10), hdr_fill);
+                ui.painter().rect_stroke(
+                    hdr_rect,
+                    CornerRadius::same(10),
+                    Stroke::new(1.0, hdr_stroke),
+                    StrokeKind::Inside,
+                );
+
+                let hdr_fg = lerp_color(p.text_secondary, p.text_primary, hdr_ht.max(hdr_ot));
+                ui.painter().text(
+                    Pos2::new((hdr_rect.left() + 11.0).round(), hdr_rect.center().y.round()),
+                    Align2::LEFT_CENTER,
+                    "Options & Notes",
+                    semibold_font(12.0),
+                    hdr_fg,
+                );
+                if has_notes && !options_open {
+                    ui.painter().circle_filled(
+                        Pos2::new((hdr_rect.right() - 28.0).round(), hdr_rect.center().y.round()),
+                        2.6,
+                        p.pink.gamma_multiply(0.85),
+                    );
+                }
+                paint_ui_icon_rotated(
+                    ui.painter(),
+                    Pos2::new((hdr_rect.right() - 14.0).round(), hdr_rect.center().y),
+                    "chevron_down",
+                    lerp_color(p.text_muted, p.text_primary, hdr_ht.max(hdr_ot)),
+                    false,
+                    lerp_f32(-std::f32::consts::FRAC_PI_2, 0.0, hdr_ot),
+                );
+
+                if hdr_ot > 0.005 {
+                    ui.add_space(6.0 * ease_out_cubic(hdr_ot));
+                    let card_w = (avail_w - 24.0).max(160.0);
+                    draw_animated_reveal(
+                        ui,
+                        opt_open_id.with("h"),
+                        options_open,
+                        hdr_ot,
+                        avail_w,
+                        300.0,
+                        |ui| {
+                            modal_section_frame(p)
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::same(11))
+                                .show(ui, |ui| {
+                                    ui.set_width(card_w);
+                                    ui.set_max_width(card_w);
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+
+                                    // Executable section
+                                    let exe_configured = g.is_configured();
+                                    let exe_box_state = if status.exe_exists {
+                                        PathBoxState::Ok
+                                    } else if exe_configured {
+                                        PathBoxState::Missing
+                                    } else {
+                                        PathBoxState::Unset
+                                    };
+
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Executable")
+                                                .font(semibold_font(11.5))
+                                                .color(p.text_secondary),
+                                        );
+                                        if exe_configured && !status.exe_exists {
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                ui.label(
+                                                    RichText::new("Missing")
+                                                        .font(semibold_font(10.5))
+                                                        .color(p.missing_rose),
+                                                );
+                                            });
+                                        }
+                                    });
+                                    ui.add_space(5.0);
+                                    draw_status_path_box(
+                                        ui,
+                                        card_w,
+                                        28.0,
+                                        &cache.exe_short,
+                                        g.exe_path.as_deref().filter(|s| !s.trim().is_empty()),
+                                        exe_box_state,
+                                        p,
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if exe_configured {
+                                            let clear_w = 56.0;
+                                            let browse_w = (card_w - clear_w - 6.0).max(90.0);
+                                            let (browse_clicked, _) = draw_modal_button(
+                                                ui,
+                                                egui::Id::new(("opt_browse_exe", g.id.as_str())),
+                                                "Browse",
+                                                Some("folder"),
+                                                ModalBtnKind::Secondary,
+                                                true,
+                                                browse_w,
+                                                28.0,
+                                                p,
+                                                &mut self.hover_anims,
+                                                &mut self.frame_animating,
+                                                dt,
+                                            );
+                                            if browse_clicked {
+                                                browse_main = true;
+                                            }
+                                            let (clear_clicked, _) = draw_modal_button(
+                                                ui,
+                                                egui::Id::new(("opt_clear_exe", g.id.as_str())),
+                                                "Clear",
+                                                None,
+                                                ModalBtnKind::DangerGhost,
+                                                true,
+                                                clear_w,
+                                                28.0,
+                                                p,
+                                                &mut self.hover_anims,
+                                                &mut self.frame_animating,
+                                                dt,
+                                            );
+                                            if clear_clicked {
+                                                g.exe_path = None;
+                                                immediate_dirty = true;
+                                            }
+                                        } else {
+                                            let (browse_clicked, _) = draw_modal_button(
+                                                ui,
+                                                egui::Id::new(("opt_browse_exe", g.id.as_str())),
+                                                "Browse Executable",
+                                                Some("folder"),
+                                                ModalBtnKind::Secondary,
+                                                true,
+                                                card_w,
+                                                28.0,
+                                                p,
+                                                &mut self.hover_anims,
+                                                &mut self.frame_animating,
+                                                dt,
+                                            );
+                                            if browse_clicked {
+                                                browse_main = true;
+                                            }
+                                        }
+                                    });
+
+                                    ui.add_space(10.0);
+                                    draw_hairline_divider(ui, card_w, p);
+                                    ui.add_space(10.0);
+
+                                    // Launch toggles matching Settings toggle switches
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(card_w, 24.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new("Prefer vpatch.exe")
+                                                    .font(semibold_font(12.0))
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if draw_toggle_switch(
+                                                    ui,
+                                                    egui::Id::new(("opt_vpatch_toggle", g.id.as_str())),
+                                                    &mut g.use_vpatch,
+                                                    p,
+                                                    &mut self.hover_anims,
+                                                    &mut self.frame_animating,
+                                                    dt,
+                                                ) {
+                                                    immediate_dirty = true;
+                                                }
+                                            });
+                                        },
+                                    );
+
+                                    ui.add_space(7.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(card_w, 24.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new("Launch via thcrap")
+                                                    .font(semibold_font(12.0))
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if draw_toggle_switch(
+                                                    ui,
+                                                    egui::Id::new(("opt_thcrap_toggle", g.id.as_str())),
+                                                    &mut g.use_thcrap,
+                                                    p,
+                                                    &mut self.hover_anims,
+                                                    &mut self.frame_animating,
+                                                    dt,
+                                                ) {
+                                                    immediate_dirty = true;
+                                                }
+                                            });
+                                        },
+                                    );
+
+                                    // Advanced Paths disclosure row
+                                    ui.add_space(9.0);
+                                    let adv_id = egui::Id::new(("opt_adv_toggle", g.id.as_str()));
+                                    let (adv_rect, adv_resp) =
+                                        ui.allocate_exact_size(Vec2::new(card_w, 26.0), Sense::click());
+                                    if adv_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if adv_resp.clicked() {
+                                        self.edit_mode = !self.edit_mode;
+                                    }
+                                    let adv_ht = anim_spring(
+                                        &mut self.hover_anims,
+                                        &mut self.frame_animating,
+                                        adv_id.with("hov"),
+                                        if adv_resp.hovered() { 1.0 } else { 0.0 },
+                                        16.0,
+                                        dt,
+                                    );
+                                    let adv_ot = anim_spring(
+                                        &mut self.hover_anims,
+                                        &mut self.frame_animating,
+                                        adv_id.with("open"),
+                                        if self.edit_mode { 1.0 } else { 0.0 },
+                                        15.0,
+                                        dt,
+                                    );
+                                    let adv_rest = lerp_color(
+                                        Color32::from_rgba_unmultiplied(240, 247, 255, 165),
+                                        Color32::from_rgba_unmultiplied(36, 44, 78, 175),
+                                        p.twilight_t,
+                                    );
+                                    let adv_hot = lerp_color(
+                                        Color32::from_rgba_unmultiplied(232, 246, 255, 240),
+                                        Color32::from_rgba_unmultiplied(74, 88, 140, 225),
+                                        p.twilight_t,
+                                    );
+                                    ui.painter().rect_filled(
+                                        adv_rect,
+                                        CornerRadius::same(8),
+                                        lerp_color(adv_rest, adv_hot, adv_ht.max(adv_ot * 0.45)),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        adv_rect,
+                                        CornerRadius::same(8),
+                                        Stroke::new(
+                                            1.0,
+                                            lerp_color(
+                                                p.card_stroke.gamma_multiply(0.40),
+                                                p.blue.gamma_multiply(0.75),
+                                                adv_ht,
+                                            ),
+                                        ),
+                                        StrokeKind::Inside,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new((adv_rect.left() + 9.0).round(), adv_rect.center().y.round()),
+                                        Align2::LEFT_CENTER,
+                                        "Advanced Paths",
+                                        semibold_font(11.5),
+                                        lerp_color(p.text_secondary, p.text_primary, adv_ht.max(adv_ot)),
+                                    );
+                                    paint_ui_icon_rotated(
+                                        ui.painter(),
+                                        Pos2::new((adv_rect.right() - 12.0).round(), adv_rect.center().y),
+                                        "chevron_down",
+                                        lerp_color(p.text_muted, p.text_primary, adv_ht.max(adv_ot)),
+                                        false,
+                                        lerp_f32(-std::f32::consts::FRAC_PI_2, 0.0, adv_ot),
+                                    );
+
+                                    if adv_ot > 0.005 {
+                                        draw_animated_reveal(
+                                            ui,
+                                            adv_id.with("h"),
+                                            self.edit_mode,
+                                            adv_ot,
+                                            card_w,
+                                            210.0,
+                                            |ui| {
+                                                ui.add_space(9.0);
+                                                ui.label(
+                                                    RichText::new("custom.exe")
+                                                        .font(semibold_font(11.5))
+                                                        .color(p.text_secondary),
+                                                );
+                                                ui.add_space(4.0);
+                                                let has_custom_override = g
+                                                    .custom_exe_path
+                                                    .as_deref()
+                                                    .is_some_and(|s| !s.trim().is_empty());
+                                                let mut clear_custom = false;
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let browse_w = 60.0;
+                                                    let clear_w = if has_custom_override { 24.0 } else { 0.0 };
+                                                    let gaps = if has_custom_override { 10.0 } else { 5.0 };
+                                                    let box_w = (card_w - browse_w - clear_w - gaps).max(90.0);
+                                                    draw_status_path_box(
+                                                        ui,
+                                                        box_w,
+                                                        28.0,
+                                                        &cache.custom_exe_short,
+                                                        g.custom_exe_path
+                                                            .as_deref()
+                                                            .filter(|s| !s.trim().is_empty()),
+                                                        if has_custom_override {
+                                                            PathBoxState::Ok
+                                                        } else {
+                                                            PathBoxState::Unset
+                                                        },
+                                                        p,
+                                                    );
+                                                    let (clicked, _) = draw_modal_button(
+                                                        ui,
+                                                        egui::Id::new(("opt_browse_custom", g.id.as_str())),
+                                                        "Browse",
+                                                        None,
+                                                        ModalBtnKind::Secondary,
+                                                        true,
+                                                        browse_w,
+                                                        28.0,
+                                                        p,
+                                                        &mut self.hover_anims,
+                                                        &mut self.frame_animating,
+                                                        dt,
+                                                    );
+                                                    if clicked {
+                                                        browse_custom = true;
+                                                    }
+                                                    if has_custom_override {
+                                                        let (cleared, _) = draw_modal_button(
+                                                            ui,
+                                                            egui::Id::new(("opt_clear_custom", g.id.as_str())),
+                                                            "×",
+                                                            None,
+                                                            ModalBtnKind::DangerGhost,
+                                                            true,
+                                                            clear_w,
+                                                            28.0,
+                                                            p,
+                                                            &mut self.hover_anims,
+                                                            &mut self.frame_animating,
+                                                            dt,
+                                                        );
+                                                        if cleared {
+                                                            clear_custom = true;
+                                                        }
+                                                    }
+                                                });
+                                                if clear_custom {
+                                                    g.custom_exe_path = None;
+                                                    immediate_dirty = true;
+                                                }
+
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    RichText::new("vpatch.exe")
+                                                        .font(semibold_font(11.5))
+                                                        .color(p.text_secondary),
+                                                );
+                                                ui.add_space(4.0);
+                                                let has_vpatch_override = g
+                                                    .vpatch_path
+                                                    .as_deref()
+                                                    .is_some_and(|s| !s.trim().is_empty());
+                                                let mut clear_vpatch = false;
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let browse_w = 60.0;
+                                                    let clear_w = if has_vpatch_override { 24.0 } else { 0.0 };
+                                                    let gaps = if has_vpatch_override { 10.0 } else { 5.0 };
+                                                    let box_w = (card_w - browse_w - clear_w - gaps).max(90.0);
+                                                    draw_status_path_box(
+                                                        ui,
+                                                        box_w,
+                                                        28.0,
+                                                        &cache.vpatch_short,
+                                                        g.vpatch_path
+                                                            .as_deref()
+                                                            .filter(|s| !s.trim().is_empty()),
+                                                        if has_vpatch_override {
+                                                            PathBoxState::Ok
+                                                        } else {
+                                                            PathBoxState::Unset
+                                                        },
+                                                        p,
+                                                    );
+                                                    let (clicked, _) = draw_modal_button(
+                                                        ui,
+                                                        egui::Id::new(("opt_browse_vpatch", g.id.as_str())),
+                                                        "Browse",
+                                                        None,
+                                                        ModalBtnKind::Secondary,
+                                                        true,
+                                                        browse_w,
+                                                        28.0,
+                                                        p,
+                                                        &mut self.hover_anims,
+                                                        &mut self.frame_animating,
+                                                        dt,
+                                                    );
+                                                    if clicked {
+                                                        browse_vpatch = true;
+                                                    }
+                                                    if has_vpatch_override {
+                                                        let (cleared, _) = draw_modal_button(
+                                                            ui,
+                                                            egui::Id::new(("opt_clear_vpatch", g.id.as_str())),
+                                                            "×",
+                                                            None,
+                                                            ModalBtnKind::DangerGhost,
+                                                            true,
+                                                            clear_w,
+                                                            28.0,
+                                                            p,
+                                                            &mut self.hover_anims,
+                                                            &mut self.frame_animating,
+                                                            dt,
+                                                        );
+                                                        if cleared {
+                                                            clear_vpatch = true;
+                                                        }
+                                                    }
+                                                });
+                                                if clear_vpatch {
+                                                    g.vpatch_path = None;
+                                                    immediate_dirty = true;
+                                                }
+
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    RichText::new("Launch Arguments")
+                                                        .font(semibold_font(11.5))
+                                                        .color(p.text_secondary),
+                                                );
+                                                ui.add_space(4.0);
+                                                if draw_styled_text_input(
+                                                    ui,
+                                                    egui::Id::new(("opt_launch_args", g.id.as_str())),
+                                                    &mut g.launch_args,
+                                                    "e.g. -window",
+                                                    card_w,
+                                                    p,
+                                                    &mut self.hover_anims,
+                                                    &mut self.frame_animating,
+                                                    dt,
+                                                ) {
+                                                    text_dirty = true;
+                                                }
+
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    RichText::new("thcrap Game ID")
+                                                        .font(semibold_font(11.5))
+                                                        .color(p.text_secondary),
+                                                );
+                                                ui.add_space(4.0);
+                                                if draw_styled_text_input(
+                                                    ui,
+                                                    egui::Id::new(("opt_thcrap_id", g.id.as_str())),
+                                                    &mut g.thcrap_game_id,
+                                                    "e.g. th07",
+                                                    card_w,
+                                                    p,
+                                                    &mut self.hover_anims,
+                                                    &mut self.frame_animating,
+                                                    dt,
+                                                ) {
+                                                    text_dirty = true;
+                                                }
+                                            },
+                                        );
+                                    }
+
+                                    ui.add_space(10.0);
+                                    draw_hairline_divider(ui, card_w, p);
+                                    ui.add_space(10.0);
+
+                                    // Notes section
+                                    ui.label(
+                                        RichText::new("Notes")
+                                            .font(semibold_font(11.5))
+                                            .color(p.text_secondary),
+                                    );
+                                    ui.add_space(5.0);
+                                    if draw_styled_multiline_input(
+                                        ui,
+                                        egui::Id::new(("opt_notes_input", g.id.as_str())),
+                                        &mut g.notes,
+                                        "High score goals, favorite shot types...",
+                                        card_w,
+                                        3,
+                                        p,
+                                        &mut self.hover_anims,
+                                        &mut self.frame_animating,
+                                        dt,
+                                    ) {
+                                        text_dirty = true;
+                                    }
+
+                                    if g.is_custom {
+                                        ui.add_space(10.0);
+                                        let (rm_clicked, _) = draw_modal_button(
+                                            ui,
+                                            egui::Id::new(("opt_remove_custom", g.id.as_str())),
+                                            "Remove Custom Game",
+                                            None,
+                                            ModalBtnKind::DangerGhost,
+                                            true,
+                                            card_w,
+                                            28.0,
+                                            p,
+                                            &mut self.hover_anims,
+                                            &mut self.frame_animating,
+                                            dt,
+                                        );
+                                        if rm_clicked {
+                                            delete_custom = true;
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                }
 
                 // Update drawer button hover springs after releasing `&mut self.config`
                 let _ = self.anim_value(play_ht_id, if play_hovered { 1.0 } else { 0.0 }, 16.0, dt);
@@ -2357,18 +2873,23 @@ impl YuyukoLauncherApp {
                     Frame::NONE
                         .inner_margin(Margin::symmetric(18, 14))
                         .show(ui, |ui| {
+                            let body_w = (modal_w - 36.0).max(260.0);
+                            ui.set_width(body_w);
+                            ui.set_max_width(body_w);
                             ScrollArea::vertical()
                                 .id_salt("add_modal_body_scroll")
                                 .max_height(max_body_h)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    let inner_w = ui.available_width();
+                                    let inner_w = body_w;
 
                                     // Live library card preview + accent color swatches
                                     modal_section_frame(p)
                                         .inner_margin(Margin::same(11))
                                         .show(ui, |ui| {
-                                            ui.set_min_width((inner_w - 22.0).max(260.0));
+                                            let preview_card_w = (inner_w - 24.0).max(260.0);
+                                            ui.set_width(preview_card_w);
+                                            ui.set_max_width(preview_card_w);
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 14.0;
                                                 let preview_w = 204.0;
@@ -2499,8 +3020,9 @@ impl YuyukoLauncherApp {
                                     // Structured form fields card
                                     modal_section_frame(p).show(ui, |ui| {
                                         let col_gap = 10.0;
-                                        let form_w = (inner_w - 26.0).max(260.0);
-                                        ui.set_min_width(form_w);
+                                        let form_w = (inner_w - 28.0).max(260.0);
+                                        ui.set_width(form_w);
+                                        ui.set_max_width(form_w);
 
                                         // Row 1: Title (wide) + Code (compact)
                                         let code_w = 106.0;
@@ -2934,17 +3456,21 @@ impl YuyukoLauncherApp {
                     Frame::NONE
                         .inner_margin(Margin::symmetric(18, 14))
                         .show(ui, |ui| {
+                            let body_w = (modal_w - 36.0).max(260.0);
+                            ui.set_width(body_w);
+                            ui.set_max_width(body_w);
                             ScrollArea::vertical()
                                 .id_salt("settings_modal_body_scroll")
                                 .max_height(max_body_h)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    let inner_w = ui.available_width();
+                                    let inner_w = body_w;
 
                                     // Section 1: Appearance
                                     modal_section_frame(p).show(ui, |ui| {
-                                        let card_inner_w = (inner_w - 26.0).max(260.0);
-                                        ui.set_min_width(card_inner_w);
+                                        let card_inner_w = (inner_w - 28.0).max(260.0);
+                                        ui.set_width(card_inner_w);
+                                        ui.set_max_width(card_inner_w);
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Appearance")
@@ -3129,8 +3655,9 @@ impl YuyukoLauncherApp {
 
                                     // Section 2: thcrap Patcher Integration
                                     modal_section_frame(p).show(ui, |ui| {
-                                        let card_inner_w = (inner_w - 26.0).max(260.0);
-                                        ui.set_min_width(card_inner_w);
+                                        let card_inner_w = (inner_w - 28.0).max(260.0);
+                                        ui.set_width(card_inner_w);
+                                        ui.set_max_width(card_inner_w);
                                         let has_thcrap = self
                                             .config
                                             .thcrap_loader_path
@@ -3268,8 +3795,9 @@ impl YuyukoLauncherApp {
 
                                     // Section 3: Library Storage
                                     modal_section_frame(p).show(ui, |ui| {
-                                        let card_inner_w = (inner_w - 26.0).max(260.0);
-                                        ui.set_min_width(card_inner_w);
+                                        let card_inner_w = (inner_w - 28.0).max(260.0);
+                                        ui.set_width(card_inner_w);
+                                        ui.set_max_width(card_inner_w);
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("Library Storage")
@@ -3491,15 +4019,15 @@ impl YuyukoLauncherApp {
     }
 }
 
-impl eframe::App for YuyukoLauncherApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+impl YuyukoLauncherApp {
+    pub fn on_exit(&mut self) {
         if self.pending_save_at.is_some() {
             let _ = self.config.save();
             self.pending_save_at = None;
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    pub fn update(&mut self, ctx: &egui::Context) -> Option<Duration> {
         let now = Instant::now();
         let dt = now.duration_since(self.last_time).as_secs_f32().clamp(0.0, 0.05);
         self.last_time = now;
@@ -3547,6 +4075,11 @@ impl eframe::App for YuyukoLauncherApp {
             self.elapsed += dt;
         }
 
+        // Smooth app opening entrance animation
+        if exp_approach(&mut self.launch_t, 1.0, 6.2, dt) {
+            self.frame_animating = true;
+        }
+
         // Smooth Day <-> Saigyou Twilight theme crossfade
         let target_theme_t = match self.config.theme {
             ThemeVariant::Hakugyokurou => 0.0,
@@ -3577,6 +4110,17 @@ impl eframe::App for YuyukoLauncherApp {
 
         // Paint Yuyuko backdrop + live drifting petals & butterflies
         let screen_rect = ctx.screen_rect();
+        if !self.launch_burst_spawned && screen_rect.width() > 100.0 {
+            self.launch_burst_spawned = true;
+            if self.config.show_particles {
+                self.sakura.spawn_burst(
+                    Pos2::new(screen_rect.left() + 28.0, screen_rect.top() + 24.0),
+                    10,
+                    p.pink,
+                    p.blue,
+                );
+            }
+        }
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
         paint_backdrop(&bg_painter, screen_rect, self.elapsed, &p);
         if self.config.show_particles {
@@ -3678,13 +4222,27 @@ impl eframe::App for YuyukoLauncherApp {
         self.render_add_custom_modal(ctx, &p, dt);
         self.render_settings_modal(ctx, &p, dt);
 
-        // Foreground sakura burst petals (from favorite/launch clicks)
+        // Foreground sakura burst petals (from opening bloom & favorite/launch clicks)
         if self.sakura.has_active_bursts() {
             let burst_painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("sakura_bursts"),
             ));
             self.sakura.step_and_paint_bursts(&burst_painter, dt);
+        }
+
+        // Brief soft sakura-sky dissolve on initial window open (non-blocking)
+        if self.launch_t < 0.65 {
+            let dissolve = 1.0 - ease_out_cubic((self.launch_t / 0.65).clamp(0.0, 1.0));
+            let veil_painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("launch_veil"),
+            ));
+            veil_painter.rect_filled(
+                screen_rect,
+                CornerRadius::ZERO,
+                p.bg_mid.gamma_multiply(dissolve * 0.55),
+            );
         }
 
         self.render_toast(ctx, &p);
@@ -3704,40 +4262,39 @@ impl eframe::App for YuyukoLauncherApp {
             );
         }
 
-        // Smart adaptive frame pacing.
-        // Note: egui 0.31 subtracts `predicted_dt` (~16.67ms) inside `request_repaint_after()`,
-        // so passing <=16ms collapses to Duration::ZERO (unbounded spin!). Adding ~17ms offset:
-        // - 25ms -> ~8.3ms sleep (~110-120 FPS) during active UI transitions/springs/bursts
-        // - 33ms -> ~16.3ms sleep (~60 FPS) for smooth ambient sakura petals & butterflies
-        // - 83ms -> ~66ms sleep (~15 FPS) when unfocused
-        // - 0 FPS when particles off and idle, or minimized with no active tasks!
-        let effectively_minimized = is_minimized || screen_rect.width() <= 1.0 || screen_rect.height() <= 1.0;
+        // Exact adaptive frame pacing (zero spin-wait, 0% CPU when idle)
+        let effectively_minimized =
+            is_minimized || screen_rect.width() <= 1.0 || screen_rect.height() <= 1.0;
         let has_live_anim = self.frame_animating
             || self.sakura.has_active_bursts()
             || self.scan_rx.is_some();
 
         if effectively_minimized || in_game_background {
             if !self.running.is_empty() || self.scan_rx.is_some() || self.pending_save_at.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(500));
+                Some(Duration::from_millis(500))
+            } else {
+                None
             }
         } else if !is_focused {
             if has_live_anim {
-                ctx.request_repaint_after(Duration::from_millis(33));
+                Some(Duration::from_millis(16))
             } else if self.config.show_particles {
-                ctx.request_repaint_after(Duration::from_millis(83));
+                Some(Duration::from_millis(66))
             } else if self.toast.is_some() || self.pending_save_at.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(120));
+                Some(Duration::from_millis(120))
+            } else {
+                None
             }
         } else if has_live_anim {
-            // Ultra-smooth ~100-120 FPS during interactive springs, tab/drawer slides, theme fade, and bursts
-            ctx.request_repaint_after(Duration::from_millis(25));
+            Some(Duration::from_millis(8))
         } else if self.config.show_particles {
-            // Silky 60 FPS ambient sakura petals & butterflies at minimal CPU
-            ctx.request_repaint_after(Duration::from_millis(33));
+            Some(Duration::from_millis(16))
         } else if !self.running.is_empty() || self.toast.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(50));
+            Some(Duration::from_millis(50))
         } else if self.pending_save_at.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            Some(Duration::from_millis(120))
+        } else {
+            None
         }
     }
 }
@@ -3773,8 +4330,52 @@ enum ModalBtnKind {
     DangerGhost,
 }
 
+fn draw_animated_reveal(
+    ui: &mut egui::Ui,
+    height_id: egui::Id,
+    open: bool,
+    open_t: f32,
+    width: f32,
+    default_h: f32,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    if open_t <= 0.005 {
+        return;
+    }
+    if open && open_t >= 0.995 {
+        let resp = ui.scope(content);
+        let h = resp.response.rect.height();
+        if h > 4.0 {
+            ui.data_mut(|d| d.insert_temp(height_id, h));
+        }
+        return;
+    }
+
+    let eased = ease_out_cubic(open_t);
+    let cached_h = ui.data(|d| d.get_temp::<f32>(height_id).unwrap_or(default_h));
+    let vis_h = (cached_h * eased).max(1.0);
+    let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(width, vis_h), Sense::hover());
+    let glide_y = -(1.0 - eased) * 10.0;
+    let inner_rect = Rect::from_min_size(
+        Pos2::new(slot_rect.left(), slot_rect.top() + glide_y),
+        Vec2::new(width, cached_h.max(2000.0)),
+    );
+    let mut child_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child_ui.set_clip_rect(slot_rect.intersect(ui.clip_rect()));
+    child_ui.multiply_opacity(eased);
+    let inner = child_ui.scope(content);
+    let measured = inner.response.rect.height();
+    if measured > 4.0 {
+        ui.data_mut(|d| d.insert_temp(height_id, measured));
+    }
+}
+
 fn anim_spring(
-    anims: &mut HashMap<egui::Id, f32>,
+    anims: &mut IdMap<f32>,
     animating: &mut bool,
     id: egui::Id,
     target: f32,
@@ -3840,7 +4441,7 @@ fn paint_modal_header(
     icon_angle: f32,
     elapsed: f32,
     p: &Palette,
-    anims: &mut HashMap<egui::Id, f32>,
+    anims: &mut IdMap<f32>,
     animating: &mut bool,
     dt: f32,
 ) -> bool {
@@ -3870,8 +4471,8 @@ fn paint_modal_header(
     paint_rounded_gradient(
         ui.painter(),
         rect,
-        17.5,
-        17.5,
+        16.8,
+        16.8,
         0.0,
         0.0,
         hdr_tl,
@@ -4012,7 +4613,7 @@ fn draw_styled_text_input(
     hint: &str,
     width: f32,
     p: &Palette,
-    anims: &mut HashMap<egui::Id, f32>,
+    anims: &mut IdMap<f32>,
     animating: &mut bool,
     dt: f32,
 ) -> bool {
@@ -4031,13 +4632,14 @@ fn draw_styled_text_input(
     let stroke_col = lerp_color(p.card_stroke.gamma_multiply(0.6), p.pink, ft);
 
     let mut changed = false;
-    Frame::NONE
+    let frame_resp = Frame::NONE
         .fill(lerp_color(rest_fill, focus_fill, ft))
-        .stroke(Stroke::new(1.0 + ft * 0.45, stroke_col))
         .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(10, 6))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            let inner_w = (width - 22.0).max(40.0);
+            let inner_w = (width - 20.0).max(40.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             let resp = ui.add(
                 egui::TextEdit::singleline(value)
                     .id(id)
@@ -4047,10 +4649,17 @@ fn draw_styled_text_input(
                             .color(p.text_muted.gamma_multiply(0.65)),
                     )
                     .frame(false)
+                    .margin(Margin::ZERO)
                     .desired_width(inner_w),
             );
             changed = resp.changed();
         });
+    ui.painter().rect_stroke(
+        frame_resp.response.rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0 + ft * 0.45, stroke_col),
+        StrokeKind::Inside,
+    );
     changed
 }
 
@@ -4063,7 +4672,7 @@ fn draw_styled_multiline_input(
     width: f32,
     rows: usize,
     p: &Palette,
-    anims: &mut HashMap<egui::Id, f32>,
+    anims: &mut IdMap<f32>,
     animating: &mut bool,
     dt: f32,
 ) -> bool {
@@ -4082,13 +4691,14 @@ fn draw_styled_multiline_input(
     let stroke_col = lerp_color(p.card_stroke.gamma_multiply(0.6), p.pink, ft);
 
     let mut changed = false;
-    Frame::NONE
+    let frame_resp = Frame::NONE
         .fill(lerp_color(rest_fill, focus_fill, ft))
-        .stroke(Stroke::new(1.0 + ft * 0.45, stroke_col))
         .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(10, 6))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            let inner_w = (width - 22.0).max(80.0);
+            let inner_w = (width - 20.0).max(80.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             let resp = ui.add(
                 egui::TextEdit::multiline(value)
                     .id(id)
@@ -4098,12 +4708,34 @@ fn draw_styled_multiline_input(
                             .color(p.text_muted.gamma_multiply(0.65)),
                     )
                     .frame(false)
+                    .margin(Margin::ZERO)
                     .desired_rows(rows)
                     .desired_width(inner_w),
             );
             changed = resp.changed();
         });
+    ui.painter().rect_stroke(
+        frame_resp.response.rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0 + ft * 0.45, stroke_col),
+        StrokeKind::Inside,
+    );
     changed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathBoxState {
+    Ok,
+    Missing,
+    Unset,
+}
+
+fn draw_hairline_divider(ui: &mut egui::Ui, width: f32, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [rect.left_center(), rect.right_center()],
+        Stroke::new(1.0, p.card_stroke.gamma_multiply(0.32)),
+    );
 }
 
 fn draw_readonly_path_box(
@@ -4114,28 +4746,56 @@ fn draw_readonly_path_box(
     is_set: bool,
     p: &Palette,
 ) {
+    draw_status_path_box(
+        ui,
+        width,
+        30.0,
+        display_text,
+        tooltip,
+        if is_set {
+            PathBoxState::Ok
+        } else {
+            PathBoxState::Unset
+        },
+        p,
+    );
+}
+
+fn draw_status_path_box(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    display_text: &str,
+    tooltip: Option<&str>,
+    state: PathBoxState,
+    p: &Palette,
+) {
     let fill = lerp_color(
         Color32::from_rgba_unmultiplied(242, 248, 255, 210),
         Color32::from_rgba_unmultiplied(30, 36, 66, 215),
         p.twilight_t,
     );
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     if let Some(tip) = tooltip {
         resp = resp.on_hover_text(tip);
     }
     let _ = resp;
+    let stroke_col = match state {
+        PathBoxState::Missing => p.missing_rose.gamma_multiply(0.55),
+        _ => p.card_stroke.gamma_multiply(0.45),
+    };
     ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(9),
-        Stroke::new(1.0, p.card_stroke.gamma_multiply(0.45)),
+        Stroke::new(1.0, stroke_col),
         StrokeKind::Inside,
     );
 
-    let dot_col = if is_set {
-        p.ready_green
-    } else {
-        p.text_muted.gamma_multiply(0.45)
+    let (dot_col, text_col) = match state {
+        PathBoxState::Ok => (p.ready_green, p.text_primary),
+        PathBoxState::Missing => (p.missing_rose, p.missing_rose),
+        PathBoxState::Unset => (p.text_muted.gamma_multiply(0.45), p.text_muted),
     };
     ui.painter()
         .circle_filled(Pos2::new(rect.left() + 12.0, rect.center().y), 3.0, dot_col);
@@ -4149,7 +4809,7 @@ fn draw_readonly_path_box(
         Align2::LEFT_CENTER,
         display_text,
         FontId::proportional(11.5),
-        if is_set { p.text_primary } else { p.text_muted },
+        text_col,
     );
 }
 
@@ -4158,7 +4818,7 @@ fn draw_toggle_switch(
     id: egui::Id,
     value: &mut bool,
     p: &Palette,
-    anims: &mut HashMap<egui::Id, f32>,
+    anims: &mut IdMap<f32>,
     animating: &mut bool,
     dt: f32,
 ) -> bool {
@@ -4223,7 +4883,7 @@ fn draw_modal_button(
     width: f32,
     height: f32,
     p: &Palette,
-    anims: &mut HashMap<egui::Id, f32>,
+    anims: &mut IdMap<f32>,
     animating: &mut bool,
     dt: f32,
 ) -> (bool, Pos2) {
@@ -4336,4 +4996,173 @@ fn draw_modal_button(
     }
 
     (enabled && resp.clicked(), draw_rect.center())
+}
+
+#[cfg(test)]
+mod modal_layout_tests {
+    use super::*;
+
+    fn assert_modal_alignment(
+        name: &str,
+        screen: Vec2,
+        open_add: bool,
+        open_settings: bool,
+        expected_w: f32,
+        setup: impl FnOnce(&mut YuyukoLauncherApp, &egui::Context),
+    ) {
+        let ctx = egui::Context::default();
+        let mut app = YuyukoLauncherApp::new(&ctx);
+        app.show_add_modal = open_add;
+        app.show_settings = open_settings;
+        setup(&mut app, &ctx);
+
+        let p = Palette::blended(1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+            ..Default::default()
+        };
+        let mut last_out = None;
+        for _ in 0..5 {
+            last_out = Some(ctx.run(raw.clone(), |ctx| {
+                if open_add {
+                    app.render_add_custom_modal(ctx, &p, 0.016);
+                }
+                if open_settings {
+                    app.render_settings_modal(ctx, &p, 0.016);
+                }
+            }));
+        }
+        let out = last_out.unwrap();
+
+        let mut shell_rect = None;
+        let mut header_mesh = None;
+        let mut header_line = None;
+        let mut footer_line = None;
+        let mut max_inner_right = f32::NEG_INFINITY;
+
+        fn collect(
+            shape: &egui::Shape,
+            shell_rect: &mut Option<(Rect, f32)>,
+            header_mesh: &mut Option<Rect>,
+            header_line: &mut Option<(f32, f32)>,
+            footer_line: &mut Option<(f32, f32)>,
+            max_inner_right: &mut f32,
+        ) {
+            match shape {
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, shell_rect, header_mesh, header_line, footer_line, max_inner_right);
+                    }
+                }
+                egui::Shape::Rect(r) => {
+                    if shell_rect.is_none() && (r.stroke.width - 1.2).abs() < 0.05 && r.rect.width() > 450.0 {
+                        *shell_rect = Some((r.rect, r.stroke.width));
+                    } else if r.rect.width() > 100.0 && r.rect.height() < 550.0 {
+                        *max_inner_right = max_inner_right.max(r.rect.right());
+                    }
+                }
+                egui::Shape::Mesh(m) => {
+                    let b = m.calc_bounds();
+                    if header_mesh.is_none() && b.width() > 450.0 && (b.height() - 62.0).abs() < 1.0 {
+                        *header_mesh = Some(b);
+                    }
+                }
+                egui::Shape::LineSegment { points, .. } => {
+                    let w = (points[1].x - points[0].x).abs();
+                    if w > 450.0 {
+                        if header_line.is_none() {
+                            *header_line = Some((points[0].x, points[1].x));
+                        } else {
+                            *footer_line = Some((points[0].x, points[1].x));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for (idx, cs) in out.shapes.iter().enumerate() {
+            if idx == 0 {
+                // Shape 0 is modal_shell_frame (shadow + outer frame)
+                collect(
+                    &cs.shape,
+                    &mut shell_rect,
+                    &mut header_mesh,
+                    &mut header_line,
+                    &mut footer_line,
+                    &mut f32::NEG_INFINITY.clone(),
+                );
+            } else {
+                collect(
+                    &cs.shape,
+                    &mut shell_rect,
+                    &mut header_mesh,
+                    &mut header_line,
+                    &mut footer_line,
+                    &mut max_inner_right,
+                );
+            }
+        }
+
+        let (shell, stroke_w) = shell_rect.expect("shell rect missing");
+        let header = header_mesh.expect("header mesh missing");
+        let (hl_l, hl_r) = header_line.expect("header hairline missing");
+        let (fl_l, fl_r) = footer_line.expect("footer hairline missing");
+
+        let inner_left = shell.left() + stroke_w;
+        let inner_right = shell.right() - stroke_w;
+        let inner_w = inner_right - inner_left;
+
+        println!(
+            "[{name}] shell_inner=({inner_left:.2}..{inner_right:.2}, w={inner_w:.2}) header=({:.2}..{:.2}, w={:.2}) max_inner_right={max_inner_right:.2}",
+            header.left(),
+            header.right(),
+            header.width()
+        );
+
+        assert!(
+            (inner_w - expected_w).abs() < 0.05,
+            "{name}: shell inner width {inner_w:.2} != expected {expected_w:.2}"
+        );
+        assert!(
+            (header.left() - inner_left).abs() < 0.05 && (header.right() - inner_right).abs() < 0.05,
+            "{name}: header ({:.2}..{:.2}) != shell inner ({inner_left:.2}..{inner_right:.2})",
+            header.left(),
+            header.right()
+        );
+        assert!(
+            (hl_l - inner_left).abs() < 0.05 && (hl_r - inner_right).abs() < 0.05,
+            "{name}: header line ({hl_l:.2}..{hl_r:.2}) != shell inner ({inner_left:.2}..{inner_right:.2})"
+        );
+        assert!(
+            (fl_l - inner_left).abs() < 0.05 && (fl_r - inner_right).abs() < 0.05,
+            "{name}: footer line ({fl_l:.2}..{fl_r:.2}) != shell inner ({inner_left:.2}..{inner_right:.2})"
+        );
+        assert!(
+            max_inner_right <= inner_right + 0.05,
+            "{name}: inner widget right {max_inner_right:.2} exceeds shell inner right {inner_right:.2}"
+        );
+    }
+
+    #[test]
+    fn modal_headers_and_shells_align_exactly() {
+        assert_modal_alignment("Add default 1260x820", Vec2::new(1260.0, 820.0), true, false, 516.0, |_, _| {});
+        assert_modal_alignment("Add compact 860x560", Vec2::new(860.0, 560.0), true, false, 516.0, |_, _| {});
+        assert_modal_alignment("Add long text + focused", Vec2::new(1260.0, 820.0), true, false, 516.0, |app, ctx| {
+            app.custom_draft.title = "Very Long Touhou Fangame Title With Many Words Beyond Limit".into();
+            app.custom_draft.code = "LONG-CODE-999".into();
+            app.custom_draft.subtitle = "Action / Danmaku / Metroidvania / Long Subtitle Text".into();
+            app.custom_draft.japanese_title = "東方とても長いタイトルテスト文字列".into();
+            app.custom_draft.tags = "Fangame, Danmaku, Action, RPG, Soundtrack, Mod".into();
+            app.custom_draft.exe_path = r"C:\Games\Touhou\Very\Long\Folder\Path\fangame_launcher.exe".into();
+            app.custom_draft.exe_exists = false;
+            app.custom_draft.description = "Long description text to test multiline wrapping inside the modal form.".into();
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("add_title_input")));
+        });
+        assert_modal_alignment("Settings default 1260x820", Vec2::new(1260.0, 820.0), false, true, 504.0, |_, _| {});
+        assert_modal_alignment("Settings compact 860x560 + thcrap", Vec2::new(860.0, 560.0), false, true, 504.0, |app, ctx| {
+            app.config.thcrap_loader_path = Some(r"C:\Games\thcrap\thcrap_loader.exe".into());
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("settings_thcrap_profile")));
+        });
+    }
 }

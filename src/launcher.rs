@@ -308,13 +308,6 @@ pub fn apply_scan_matches(
     }
 }
 
-#[allow(dead_code)]
-pub fn scan_directory_for_games(root: &Path, games: &mut [GameEntry]) -> ScanSummary {
-    let targets: Vec<ScanTarget> = games.iter().map(ScanTarget::from).collect();
-    let res = compute_scan_matches(root, &targets);
-    apply_scan_matches(games, res.exes_scanned, res.matches)
-}
-
 pub struct ScanSummary {
     pub exes_scanned: usize,
     pub newly_linked: usize,

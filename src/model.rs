@@ -209,15 +209,6 @@ impl GameEntry {
             .is_some_and(|p| PathBuf::from(p).is_file())
     }
 
-    #[allow(dead_code)]
-    pub fn has_custom_exe(&self) -> bool {
-        self.custom_exe_path
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .is_some_and(|p| PathBuf::from(p).is_file())
-            || self.detected_sibling("custom.exe").is_some()
-    }
-
     pub fn effective_custom_exe(&self) -> Option<PathBuf> {
         if let Some(p) = self.custom_exe_path.as_deref().filter(|s| !s.trim().is_empty()) {
             let pb = PathBuf::from(p);
@@ -253,22 +244,6 @@ impl GameEntry {
         } else {
             None
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn matches_query(&self, query: &str) -> bool {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        self.code.to_lowercase().contains(&q)
-            || self.title.to_lowercase().contains(&q)
-            || self.subtitle.to_lowercase().contains(&q)
-            || self.japanese_title.to_lowercase().contains(&q)
-            || self.description.to_lowercase().contains(&q)
-            || self.year.to_string().contains(&q)
-            || self.tags.iter().any(|t| t.to_lowercase().contains(&q))
-            || self.notes.to_lowercase().contains(&q)
     }
 
     pub fn matches_filter(&self, tab: FilterTab) -> bool {

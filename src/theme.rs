@@ -657,14 +657,23 @@ pub fn paint_ui_icon_rotated(
             );
         }
         "chevron_down" => {
-            painter.line_segment(
-                [Pos2::new(c.x - 3.5, c.y - 1.4), Pos2::new(c.x, c.y + 2.0)],
-                Stroke::new(1.3, color),
-            );
-            painter.line_segment(
-                [Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x + 3.5, c.y - 1.4)],
-                Stroke::new(1.3, color),
-            );
+            if angle_offset.abs() <= 0.001 {
+                painter.line_segment(
+                    [Pos2::new(c.x - 3.5, c.y - 1.4), Pos2::new(c.x, c.y + 2.0)],
+                    Stroke::new(1.3, color),
+                );
+                painter.line_segment(
+                    [Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x + 3.5, c.y - 1.4)],
+                    Stroke::new(1.3, color),
+                );
+            } else {
+                let (sa, ca) = angle_offset.sin_cos();
+                let rot = |dx: f32, dy: f32| Pos2::new(c.x + dx * ca - dy * sa, c.y + dx * sa + dy * ca);
+                painter.add(egui::Shape::line(
+                    vec![rot(-3.5, -1.4), rot(0.0, 2.0), rot(3.5, -1.4)],
+                    Stroke::new(1.3, color),
+                ));
+            }
         }
         "plus" => {
             let s = Stroke::new(1.55, color);
@@ -1601,9 +1610,9 @@ pub fn paint_backdrop(painter: &Painter, rect: Rect, time: f32, p: &Palette) {
     );
 }
 
-/// Generates a crisp 64x64 RGBA window icon matching the embedded Yuyuko taskbar/exe icon.
-pub fn build_window_icon() -> egui::IconData {
-    let size = 64usize;
+/// Generates a crisp 32x32 RGBA window icon matching the embedded Yuyuko taskbar/exe icon.
+pub fn build_window_icon_rgba() -> (Vec<u8>, u32, u32) {
+    let size = 32usize;
     let mut rgba = vec![0u8; size * size * 4];
     let samples = 2usize;
     let inv_s = 1.0 / (samples as f32);
@@ -1693,11 +1702,7 @@ pub fn build_window_icon() -> egui::IconData {
         }
     }
 
-    egui::IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
-    }
+    (rgba, size as u32, size as u32)
 }
 
 /// Paints a rounded pill badge and returns its rect.

@@ -330,12 +330,12 @@ fn main() {
         return;
     }
 
-    let sizes = [16usize, 24, 32, 48, 64, 128, 256];
+    let sizes = [16usize, 24, 32, 48, 256];
     let images: Vec<(usize, Vec<u8>)> = sizes
         .iter()
         .map(|&s| {
             let rgba = render_icon_rgba(s);
-            let encoded = if s >= 64 {
+            let encoded = if s >= 48 {
                 encode_icon_png(&rgba, s)
             } else {
                 encode_icon_dib(&rgba, s)
